@@ -5,5 +5,7 @@ export default {
   owner: 'FrauBluher',
   repo: 'family-reunion-2022',
   branch: 'main',
-  signoff: 'Sarah, Pavlo, and Vito',
+  // How a new letter is signed: the closing line, then the names under it.
+  closing: 'Truly Yours,',
+  names: 'Sarah, Pavlo, and Vito',
 };

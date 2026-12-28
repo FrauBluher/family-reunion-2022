@@ -130,7 +130,7 @@ ${blocks.filter((b) => b.type !== 'row' || b.tiles.length).map(blockHtml).join('
 }
 
 // The page a new year starts from.
-export function newLetter(year, signoff = 'Sarah, Pavlo, and Vito') {
+export function newLetter(year, { closing = 'Truly Yours,', names = 'Sarah, Pavlo, and Vito' } = {}) {
   const p = (html, align = '') => ({ id: uid(), type: 'p', html, align, cls: '' });
   return {
     title: 'Sarah and Pavlo',
@@ -138,7 +138,7 @@ export function newLetter(year, signoff = 'Sarah, Pavlo, and Vito') {
       p(`December ${year}`, 'right'),
       p('Dear friends and family,'),
       p(''),
-      p(`Happy new year to you and yours!<br>${signoff}`),
+      p(`${closing}<br>${names}`),
       p('<a href="index.html">Back</a>'),
     ],
   };

@@ -152,7 +152,7 @@ async function openLetter(path) {
   S.published = new Map(pics.map((f) => [f.path, f.size]));
   S.baseVersion = remote ? remote.version : null;
   S.listed = index ? isListed(index.text, S.year) : false;
-  S.model = remote ? parseLetter(remote.text) : newLetter(S.year, config.signoff);
+  S.model = remote ? parseLetter(remote.text) : newLetter(S.year, config);
   S.dirty = !remote;
 
   const draft = await idb.get(draftKey());
