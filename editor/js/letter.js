@@ -108,6 +108,9 @@ export function blockHtml(b) {
   return `    ${b.html}`;
 }
 
+// Every page asks search engines and AI crawlers to stay away; robots.txt says the same for the whole site.
+export const NO_ROBOTS = '<meta name="robots" content="noindex, nofollow, noarchive, nosnippet, noimageindex, noai, noimageai">';
+
 export function generateLetter({ title = 'Sarah and Pavlo', blocks }) {
   return `<!DOCTYPE html>
 <html>
@@ -116,6 +119,7 @@ export function generateLetter({ title = 'Sarah and Pavlo', blocks }) {
     <title>${esc(title)}</title>
     <link rel="stylesheet" href="letters.css">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    ${NO_ROBOTS}
 </head>
 <body>
     <div id="content">
