@@ -1,0 +1,29 @@
+/* Loaded only inside the editor's preview of a letter, on top of letters.css.
+   It marks what is selected and nothing else, so the preview matches the real page. */
+
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 8px 8px 45vh; }
+
+[data-block] { outline-offset: 3px; border-radius: 2px; }
+p[data-block] { outline: none; min-height: 1.2em; cursor: text; }
+p[data-block]:empty::before { content: 'Write here…'; color: #9a9a9a; }
+
+.row[data-block] { cursor: pointer; }
+.row.ed-empty {
+  display: flex; align-items: center; justify-content: center;
+  height: 6em; border: 1px dashed #b5b5b5; color: #777;
+}
+[data-tile] { cursor: pointer; }
+[data-tile] img { display: block; background: #eee; -webkit-user-drag: none; user-select: none; -webkit-user-select: none; }
+
+.ed-sel { outline: 2px solid #2596be; }
+[data-tile].ed-sel { outline-offset: -2px; }
+.ed-repos { outline-style: dashed; }
+.ed-repos img { cursor: grab; touch-action: none; }
+
+.ed-note {
+  margin: 4px 0; padding-left: 6px; border-left: 2px solid #ddd;
+  color: #8a8a8a; font: 12px/1.4 ui-monospace, monospace; white-space: pre-wrap; cursor: pointer;
+}
+.ed-raw { min-height: 1em; cursor: pointer; }
+.ed-raw:empty::before, .ed-raw.ed-blank::before { content: '⏎ line break'; color: #9a9a9a; font-size: 12px; }
