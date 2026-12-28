@@ -177,6 +177,7 @@ async function openLetter(path) {
   }
   render();
   status();
+  refreshGit();
 }
 
 async function createLetter() {
@@ -230,7 +231,8 @@ async function save() {
     S.dirty = false;
     saveDraft();
     status();
-    toast(S.store.kind === 'github' ? 'Saved. The site updates in about a minute.' : 'Saved to the files on this computer.');
+    toast(S.store.kind === 'github' ? 'Saved. The site updates in about a minute.' : 'Saved into the folder. Commit and push to publish (⋯ → Publish).');
+    refreshGit();
   } catch (err) {
     status();
     toast(err.message, 'error');
@@ -382,6 +384,8 @@ function wireFrame() {
     else if (block) select(block.dataset.block);
     else select(null);
   });
+  // Every photo sits in a link, and browsers (Firefox above all) start dragging a pressed link.
+  d.addEventListener('dragstart', (e) => e.preventDefault());
   d.addEventListener('focusin', (e) => {
     const p = e.target.closest?.('p[data-block]');
     if (p) select(p.dataset.block);
@@ -835,6 +839,35 @@ function openGooglePhotos() {
   });
 }
 
+// GitHub's new-token page, with the name, owner and permission filled in where GitHub allows it.
+const tokenLink = ({ owner }) => `https://github.com/settings/personal-access-tokens/new?${new URLSearchParams({ name: 'Letter editor', description: 'Lets the letter editor save pages and pictures', target_name: owner, expires_in: '365', contents: 'write' })}`;
+
+// On a laptop: what is waiting in the folder for a commit and a push.
+async function refreshGit() {
+  if (S.store.kind !== 'local') return null;
+  const git = await S.store.pendingGit();
+  const parts = [S.store.label];
+  if (git?.repo && git.changed) parts.push(`${git.changed} file${git.changed > 1 ? 's' : ''} to commit`);
+  if (git?.repo && git.ahead) parts.push(`${git.ahead} commit${git.ahead > 1 ? 's' : ''} to push`);
+  $('where').textContent = parts.join(' · ');
+  return git;
+}
+
+async function openPublish() {
+  const git = await refreshGit();
+  const commands = `git add -A\ngit commit -m "${S.year} letter"\ngit push`;
+  return sheet('Publish', (close) => [
+    h('p', {}, 'Save has written the letter and its pictures into the folder. To put them on the site, run these in that folder:'),
+    h('pre.commands', {}, commands),
+    h('p.hint', {}, !git?.repo ? 'This folder is not a git checkout, so there is nothing to push from here.'
+      : git.changed || git.ahead ? `Waiting now: ${git.changed} changed file${git.changed === 1 ? '' : 's'}${git.ahead ? `, ${git.ahead} commit${git.ahead === 1 ? '' : 's'} not pushed` : ''}. The site updates about a minute after the push.`
+        : 'Nothing is waiting: the folder matches what was last committed and pushed.'),
+    h('div.actions', {},
+      h('button', { type: 'button', onclick: async () => { try { await navigator.clipboard.writeText(commands); toast('Copied'); } catch { toast('Select the lines and copy them by hand', 'error'); } } }, 'Copy'),
+      h('button.primary', { type: 'button', onclick: () => close() }, 'Done')),
+  ]);
+}
+
 function openSettings(first = false) {
   const now = { ...config, ...settings.all };
   const local = S.store.kind === 'local';
@@ -858,11 +891,22 @@ function openSettings(first = false) {
         close(true);
       },
     },
-    local ? h('p', {}, 'Running from this computer: saving writes the files in this folder. Commit and push them when you are ready.') : [
-      h('p', {}, 'Saving writes to the site’s GitHub repository, so the editor needs a token that is allowed to.'),
-      field('GitHub token', 'token', { type: 'password', placeholder: 'github_pat_…', autofocus: true },
-        h('span', {}, 'Make a fine-grained token at ', h('a', { href: 'https://github.com/settings/personal-access-tokens/new', target: '_blank', rel: 'noopener' }, 'github.com/settings/personal-access-tokens'),
-          `: repository access “Only select repositories” → ${now.repo}; permissions → Contents: Read and write.`)),
+    local ? h('p', {}, 'Running from a copy of the site on this computer. Save writes into that folder and nothing else: when the letter is ready, commit and push it yourself (⋯ → Publish shows the commands). No GitHub token is needed here.') : [
+      h('p', {}, 'Save writes straight to the site’s GitHub repository, so the editor needs a token that is allowed to.'),
+      field('GitHub token', 'token', { type: 'password', placeholder: 'github_pat_…', autofocus: true }),
+      h('details', { open: !now.token }, h('summary', {}, 'How to get a token (about two minutes, once per device)'),
+        h('ol.steps', {},
+          h('li', {}, `Sign in to GitHub as ${now.owner}, the account that owns the site, and open `,
+            h('a', { href: tokenLink(now), target: '_blank', rel: 'noopener' }, 'the new-token page'),
+            '. By hand: profile picture → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token.'),
+          h('li', {}, 'Token name: anything, such as “Letter editor”. Expiration: your choice; when it runs out, make a new one the same way.'),
+          h('li', {}, `Resource owner: ${now.owner}.`),
+          h('li', {}, `Repository access: “Only select repositories”, then choose ${now.repo}.`),
+          h('li', {}, 'Permissions → Repository permissions → Contents: “Read and write”. (GitHub adds “Metadata: Read-only” by itself.)'),
+          h('li', {}, 'Press “Generate token” and copy it. It starts with github_pat_ and is shown only once. Paste it in the box above.')),
+        h('p.hint', {}, 'The token can change this one repository and nothing else. To cancel it, delete it on the same GitHub page.')),
+      h('details', {}, h('summary', {}, 'Working on a laptop without a token'),
+        h('p.hint', {}, 'Clone the repository, run “node editor/serve.js” in the folder, and open the address it prints. Save then writes into the folder, and you commit and push yourself.')),
       h('details', {}, h('summary', {}, 'Repository'),
         field('Owner', 'owner'), field('Name', 'repo'), field('Branch', 'branch')),
     ],
@@ -897,6 +941,7 @@ function openMenu() {
         S.sources = new Map();
         saveDraft(); status();
       }, 'Originals are kept so crops and clips can be redone. Pictures in the letter are not affected.') : null,
+      S.store.kind === 'local' ? item('Publish', openPublish, 'The git commands that put the saved letter on the site.') : null,
       item('Settings', async () => { if ((await openSettings()) && S.store.kind === 'github') loadLetters(S.path); }, S.store.label),
     ];
   });

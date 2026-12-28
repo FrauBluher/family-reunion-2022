@@ -15,12 +15,62 @@ const SHAPES = [['Free', null], ['Original', 'orig'], ['Square', 1], ['4:3', 4 /
 export const kindOf = (blob, name = '') =>
   (blob.type || '').startsWith('video/') || /\.(mp4|mov|m4v|webm|mkv|3gp)$/i.test(name) ? 'video' : 'image';
 
+// Phones store a sideways photo plus a note saying "turn me". Browsers are meant to apply the note
+// when decoding; this 2 × 1 JPEG marked "turn a quarter" shows whether the one running does.
+const PROBE = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAAAAAAD/4QAiRXhpZgAATU0AKgAAAAgAAQESAAMAAAABAAYAAAAAAAD/2wBDABQODxIPDRQSEBIXFRQYHjIhHhwcHj0sLiQySUBMS0dARkVQWnNiUFVtVkVGZIhlbXd7gYKBTmCNl4x9lnN+gXz/wAALCAABAAIBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAAP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AP//Z';
+let turnsPhotos;
+export function browserTurnsPhotos() {
+  turnsPhotos ||= fetch(PROBE).then((r) => r.blob()).then((b) => createImageBitmap(b)).then((b) => b.height > b.width).catch(() => true);
+  return turnsPhotos;
+}
+
+// The "turn me" note (EXIF orientation, 1–8) of a JPEG; 1 when there is none.
+export async function exifOrientation(blob) {
+  const v = new DataView(await blob.slice(0, 256 * 1024).arrayBuffer());
+  if (v.byteLength < 4 || v.getUint16(0) !== 0xffd8) return 1;
+  let i = 2;
+  while (i + 4 <= v.byteLength && v.getUint8(i) === 0xff) {
+    const marker = v.getUint8(i + 1);
+    if (marker === 0xda) break;
+    const size = v.getUint16(i + 2);
+    if (marker === 0xe1 && i + 18 <= v.byteLength && v.getUint32(i + 4) === 0x45786966) {
+      const t = i + 10;
+      const little = v.getUint16(t) === 0x4949;
+      const ifd = t + v.getUint32(t + 4, little);
+      if (ifd + 2 > v.byteLength) return 1;
+      const count = v.getUint16(ifd, little);
+      for (let k = 0; k < count && ifd + 14 + k * 12 <= v.byteLength; k++) {
+        if (v.getUint16(ifd + 2 + k * 12, little) === 0x0112) return v.getUint16(ifd + 10 + k * 12, little);
+      }
+      return 1;
+    }
+    i += 2 + size;
+  }
+  return 1;
+}
+
+// Draw a decoded photo the right way up, for a browser that did not.
+export function upright(bmp, orientation) {
+  const w = bmp.width, hh = bmp.height;
+  const turn = { 2: [-1, 0, 0, 1, w, 0], 3: [-1, 0, 0, -1, w, hh], 4: [1, 0, 0, -1, 0, hh], 5: [0, 1, 1, 0, 0, 0], 6: [0, 1, -1, 0, hh, 0], 7: [0, -1, -1, 0, hh, w], 8: [0, -1, 1, 0, 0, w] }[orientation];
+  if (!turn) return bmp;
+  const canvas = document.createElement('canvas');
+  canvas.width = orientation >= 5 ? hh : w;
+  canvas.height = orientation >= 5 ? w : hh;
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(...turn);
+  ctx.drawImage(bmp, 0, 0);
+  return canvas;
+}
+
 async function decodeImage(blob) {
+  let bmp;
   try {
-    return await createImageBitmap(blob);
+    bmp = await createImageBitmap(blob);
   } catch {
     throw new Error('This browser cannot open that picture (HEIC photos need to be exported as JPEG first).');
   }
+  return (await browserTurnsPhotos()) ? bmp : upright(bmp, await exifOrientation(blob));
 }
 
 // Crop, turn and shrink a photo. Re-encoding also drops the camera's metadata, location included.

@@ -2,13 +2,15 @@
 // Runs the site and the editor from a checkout, for working offline or on the editor itself.
 //   node editor/serve.js            http://localhost:8026/editor/
 //   node editor/serve.js --lan      also reachable from a phone on the same network
-// Saves go straight to the files in this folder; commit and push them yourself.
+// Saves go straight to the files in this folder. Nothing is committed or pushed for you:
+// run git add, git commit and git push yourself when the letter is ready.
 // The hosted editor (…/editor/ on the site) needs none of this.
 
 import http from 'node:http';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { execFile } from 'node:child_process';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -50,6 +52,14 @@ async function body(req, limit = 96 * 1024 * 1024) {
 async function api(req, res, url) {
   const name = url.pathname.slice(5);
   if (name === 'ping') return json(res, 200, { app: 'letter-editor', root: path.basename(root) });
+
+  // How much is waiting to be committed and pushed, so the editor can say so.
+  if (name === 'git') {
+    const git = (...args) => new Promise((resolve) => execFile('git', ['-C', root, ...args], (err, out) => resolve(err ? null : out)));
+    const changed = await git('status', '--porcelain');
+    const ahead = await git('rev-list', '--count', '@{upstream}..HEAD');
+    return json(res, 200, { repo: changed !== null, changed: changed ? changed.split('\n').filter(Boolean).length : 0, ahead: ahead === null ? null : Number(ahead) });
+  }
 
   if (name === 'list') {
     const dir = inside(url.searchParams.get('dir') || '');

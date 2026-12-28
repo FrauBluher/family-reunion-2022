@@ -154,3 +154,7 @@ progress { width: 100%; accent-color: var(--accent); }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
 #toast.error { background: var(--warn); }
 @media (prefers-reduced-motion: reduce) { #toast { transition: none; } }
+
+ol.steps { margin: 8px 0 0; padding-left: 22px; display: flex; flex-direction: column; gap: 6px; font-size: 14px; line-height: 1.4; }
+details > .hint { margin-top: 8px; }
+pre.commands { margin: 0; padding: 10px 12px; background: var(--wash); border: 1px solid var(--line); border-radius: 6px; font: 14px/1.5 ui-monospace, monospace; overflow-x: auto; user-select: all; }

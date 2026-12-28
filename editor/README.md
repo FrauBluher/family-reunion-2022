@@ -16,21 +16,58 @@ It is plain static files: GitHub Pages serves it next to the site, at `/editor/`
 
 The letter's HTML file is the only saved form of a letter. Old letters open too.
 
-## Signing in
+## Two ways to work
 
-Nothing secret is stored in this repository. Each browser is told two things under ⋯ → Settings,
-kept for the tab's session unless you tick "Remember on this device":
+**Live, from a phone or any browser.** Open `/editor/` on the site and sign in with a GitHub token (below).
+Save commits straight to the repository; the site updates about a minute later.
 
-1. **GitHub token** (needed to save). Create a fine-grained personal access token at
-   <https://github.com/settings/personal-access-tokens/new>: repository access "Only select repositories" →
-   this repository; permissions → Contents: Read and write.
-2. **Google client ID** (optional, for the "Google Photos" button). In Google Cloud Console: create a project,
-   enable "Google Photos Picker API", create an OAuth client of type "Web application", and list the site's
-   address (and `http://localhost:8026` if you run it locally) under "Authorized JavaScript origins".
-   While the consent screen is in "Testing", add your Google accounts as test users.
+**From a clone, on a laptop.** No token. In a checkout of this repository:
 
-On an Android phone the Google step is not needed: "From this device" opens the phone's photo picker,
-which already shows the Google Photos library.
+    node editor/serve.js          # then open http://localhost:8026/editor/
+
+Save writes the page and its pictures into the folder and stops there. The header shows how many files
+are waiting, and ⋯ → Publish shows the commands. You publish by hand:
+
+    git add -A
+    git commit -m "2026 letter"
+    git push
+
+`node editor/serve.js --lan` also lets a phone on the same network use the laptop's copy.
+Needs Node 18 or newer; nothing to install.
+
+## Getting a GitHub token (for the live way)
+
+About two minutes, once per device. The sign-in sheet in the editor lists the same steps.
+
+1. Sign in to GitHub as the account that owns this repository and open
+   <https://github.com/settings/personal-access-tokens/new>
+   (profile picture → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token).
+2. **Token name**: anything, such as "Letter editor". **Expiration**: your choice; when it runs out, make a new one the same way.
+3. **Resource owner**: the account that owns this repository.
+4. **Repository access**: "Only select repositories", then choose this repository.
+5. **Permissions → Repository permissions → Contents**: "Read and write". GitHub adds "Metadata: Read-only" by itself.
+6. Press **Generate token** and copy it. It starts with `github_pat_` and is shown only once.
+7. In the editor, paste it into the sign-in sheet. Tick "Remember on this device" to skip this next time on
+   that phone or laptop; leave it unticked on a borrowed one.
+
+The token can change this one repository and nothing else. To cancel it, delete it on the same GitHub page.
+A fine-grained token only reaches repositories its own account owns, so someone who is a collaborator
+rather than the owner either uses a token the owner made for them, or works from a clone.
+
+Nothing secret is stored in this repository: the token (and the optional Google client ID) live in the
+browser, for the tab's session unless "Remember on this device" is ticked.
+
+## Google Photos (optional)
+
+On an Android phone nothing is needed: "From this device" opens the phone's photo picker, which already
+shows the Google Photos library. On a laptop, downloading from photos.google.com and using "From this
+device" always works.
+
+The "Google Photos" button picks straight from the library. It needs a Google client ID, entered under
+⋯ → Settings: in Google Cloud Console create a project, enable "Google Photos Picker API", create an OAuth
+client of type "Web application", and list the site's address (and `http://localhost:8026` for a clone)
+under "Authorized JavaScript origins". While the consent screen is in "Testing", add your Google accounts
+as test users.
 
 ## Turning the editor off and on
 
@@ -41,13 +78,9 @@ GitHub Pages does not publish folders whose names start with an underscore.
 
 Without a token the page can read the (already public) site and change nothing.
 
-## Running it from a checkout
+## Working on the editor itself
 
-    node editor/serve.js          # http://localhost:8026/editor/
-    node editor/serve.js --lan    # also reachable from a phone on the same network
-
-Saves then go to the files in the checkout instead of GitHub; commit and push as usual.
-This is also the way to work on the editor itself. `node editor/test/gif.test.mjs` checks the GIF writer (needs ffmpeg).
+Run it from a clone as above. `node editor/test/gif.test.mjs` checks the GIF writer (needs ffmpeg).
 
 ## Files
 

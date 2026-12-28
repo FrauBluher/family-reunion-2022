@@ -95,7 +95,7 @@ export class LocalStore {
   kind = 'local';
   ready = true;
   constructor(info) { this.info = info; }
-  get label() { return `this computer · ${this.info.root}`; }
+  get label() { return `folder “${this.info.root}” on this computer`; }
 
   async check() { return this.info; }
 
@@ -127,6 +127,11 @@ export class LocalStore {
     for (const path of deletes) await fetch(`/api/file?path=${encodeURIComponent(path)}`, { method: 'DELETE' });
     onProgress(files.length, files.length, '');
     return { versions };
+  }
+
+  // What git sees in the folder: files changed since the last commit, commits not yet pushed.
+  async pendingGit() {
+    try { return await (await fetch('/api/git', { cache: 'no-store' })).json(); } catch { return null; }
   }
 
   url(path) { return new URL(`/${path}`, location.href).href; }
