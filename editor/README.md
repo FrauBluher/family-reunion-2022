@@ -33,7 +33,10 @@ are waiting, and ⋯ → Publish shows the commands. You publish by hand:
     git push
 
 `node editor/serve.js --lan` also lets a phone on the same network use the laptop's copy.
-Needs Node 18 or newer; nothing to install.
+
+It needs Node 18 or newer and nothing else. On a new laptop (Ubuntu or macOS) this installs it:
+
+    editor/setup.sh
 
 ## Getting a GitHub token (for the live way)
 
@@ -80,7 +83,16 @@ Without a token the page can read the (already public) site and change nothing.
 
 ## Working on the editor itself
 
-Run it from a clone as above. `node editor/test/gif.test.mjs` checks the GIF writer (needs ffmpeg).
+Run it from a clone as above. `editor/setup.sh --test` installs what the tests need (ffmpeg, Firefox and
+its driver); `editor/setup.sh --check` only lists what is missing.
+
+    node editor/test/browser.test.mjs                      # the whole editor, in Firefox
+    node editor/test/browser.test.mjs --browser chromium   # the same in Chromium, if it is installed
+    node editor/test/gif.test.mjs                          # the GIF writer alone
+
+The browser test works on a throwaway copy of the site: it types a letter, adds a sideways phone photo,
+crops and reframes it, clips videos into GIFs, saves, and checks the files that land in the folder.
+`--show` opens a browser window to watch it. Safari is not covered.
 
 ## Files
 
@@ -91,3 +103,4 @@ Run it from a clone as above. `node editor/test/gif.test.mjs` checks the GIF wri
 - `js/gphotos.js`: the Google Photos picker.
 - `js/app.js`: everything on screen.
 - `config.js`: which repository to save to.
+- `setup.sh`: installs what a laptop needs. `test/`: the checks above.
