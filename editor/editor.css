@@ -93,7 +93,7 @@ details .field { margin-top: 8px; }
 .tray { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; }
 .tray-item { position: relative; }
 .tray .thumb { display: flex; flex-direction: column; align-items: stretch; gap: 4px; width: 100%; height: auto; min-height: 0; padding: 4px; white-space: normal; }
-.tray .thumb img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 3px; background: var(--wash); display: block; }
+.tray .thumb img, .tray .thumb video { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 3px; background: var(--wash); display: block; }
 .tray .thumb small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
 .tray .video .thumb { aspect-ratio: 1 / 1.18; justify-content: center; text-align: center; }
 .tray .video .thumb span { font-size: 28px; }
@@ -158,3 +158,13 @@ progress { width: 100%; accent-color: var(--accent); }
 ol.steps { margin: 8px 0 0; padding-left: 22px; display: flex; flex-direction: column; gap: 6px; font-size: 14px; line-height: 1.4; }
 details > .hint { margin-top: 8px; }
 pre.commands { margin: 0; padding: 10px 12px; background: var(--wash); border: 1px solid var(--line); border-radius: 6px; font: 14px/1.5 ui-monospace, monospace; overflow-x: auto; user-select: all; }
+
+/* Size and quality, and the result before it is used */
+[hidden] { display: none !important; }
+.inline select { min-height: 36px; font-size: 16px; }
+.inline input[type=range] { width: 130px; padding: 0; border: 0; accent-color: var(--accent); }
+.inline input[type=checkbox] { width: 20px; min-height: 20px; }
+.result { max-height: 230px; overflow: auto; background: #1d1c1e; border-radius: 6px; line-height: 0; }
+.result img { display: block; max-width: none; }
+.clip-result .stage-wrap img, .clip-result .stage-wrap video { display: block; max-width: 100%; max-height: min(52dvh, 560px); }
+.clip-edit, .clip-result { display: flex; flex-direction: column; gap: 10px; }

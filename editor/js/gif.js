@@ -165,8 +165,9 @@ function lzw(indices, out) {
 // frames: RGBA pixel arrays (Uint8ClampedArray), all width x height.
 // Returns the bytes of a looping GIF.
 export async function encodeGif(frames, width, height, opts = {}) {
-  const { fps = 15, dither = true, tolerance = 9, onProgress } = opts;
-  const palette = buildPalette(histogram(frames), 255);
+  const { fps = 15, dither = true, tolerance = 9, colors = 255, onProgress } = opts;
+  // Fewer colours make a smaller, flatter-looking file. Slot 255 stays free for "unchanged".
+  const palette = buildPalette(histogram(frames), Math.min(255, Math.max(2, colors)));
   const lut = buildLookup(palette);
   const amp = dither ? 20 : 0;
   const count = width * height;

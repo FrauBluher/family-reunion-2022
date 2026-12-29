@@ -14,12 +14,12 @@ p[data-block]:empty::before { content: 'Write here…'; color: #9a9a9a; }
   height: 6em; border: 1px dashed #b5b5b5; color: #777;
 }
 [data-tile] { cursor: pointer; }
-[data-tile] img { display: block; background: #eee; -webkit-user-drag: none; user-select: none; -webkit-user-select: none; }
+[data-tile] img, [data-tile] video { display: block; background: #eee; -webkit-user-drag: none; user-select: none; -webkit-user-select: none; }
 
 .ed-sel { outline: 2px solid #2596be; }
 [data-tile].ed-sel { outline-offset: -2px; }
 .ed-repos { outline-style: dashed; }
-.ed-repos img { cursor: grab; touch-action: none; }
+.ed-repos img, .ed-repos video { cursor: grab; touch-action: none; }
 
 .ed-note {
   margin: 4px 0; padding-left: 6px; border-left: 2px solid #ddd;

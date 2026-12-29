@@ -9,7 +9,13 @@ It is plain static files: GitHub Pages serves it next to the site, at `/editor/`
 - Adds photos and videos from the device. A photo is shrunk to at most 1600 × 1200 and saved as a JPEG,
   which also strips the camera's metadata (location included). A video is trimmed to the seconds you
   choose, cropped, and saved as a looping GIF 500 pixels wide, like the earlier letters.
-- Crops photos, and sets which part of a photo shows in its frame ("Reframe").
+- A placed photo or clip can be edited again: select it and press **Edit**, or tap it twice. Photos can be
+  cropped, turned, and given a size (800 to 2400 pixels wide) and a JPEG quality. The editor shows the
+  result at actual size, with its file size, before you use it.
+- A clip is previewed before it is placed, with its file size. Choose GIF (with 32 to 255 colours) or a
+  small silent looping video, which is many times smaller. The video is MP4 where the browser can record
+  it (Chrome, Safari) and WebM otherwise (Firefox); WebM does not play on iPhones older than iOS 17.4.
+- Sets which part of a photo shows in its frame ("Reframe").
 - **Save** writes the page, its pictures and (when you tick it under ⋯) the home-page link as one commit
   to the repository. The site updates about a minute later.
 - Unsaved work is kept in the browser, so a reload or a lost connection does not lose it.
@@ -91,8 +97,9 @@ its driver); `editor/setup.sh --check` only lists what is missing.
     node editor/test/gif.test.mjs                          # the GIF writer alone
 
 The browser test works on a throwaway copy of the site: it types a letter, adds a sideways phone photo,
-crops and reframes it, clips videos into GIFs, saves, and checks the files that land in the folder.
-`--show` opens a browser window to watch it. Safari is not covered.
+edits it twice, clips videos into a GIF and a small video, saves, and checks the files that land in the
+folder. `--show` opens a browser window to watch it, `--phone` uses a phone-sized window, and
+`--shots DIR` saves pictures of the editing sheets. Safari is not covered.
 
 ## Files
 

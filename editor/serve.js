@@ -116,7 +116,20 @@ async function serveFile(req, res, url) {
       stat = await fs.stat(full);
     }
     const headers = { 'Content-Type': TYPES[path.extname(full).toLowerCase()] || 'application/octet-stream', 'Content-Length': stat.size, 'X-Version': version(stat) };
+    headers['Accept-Ranges'] = 'bytes';
     if (req.method === 'HEAD') return send(res, 200, '', headers);
+    // Safari will not play a video unless it can ask for parts of the file.
+    const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+    if (range && (range[1] || range[2]) && stat.size) {
+      const start = range[1] ? Number(range[1]) : Math.max(0, stat.size - Number(range[2]));
+      const end = range[1] && range[2] ? Math.min(Number(range[2]), stat.size - 1) : stat.size - 1;
+      if (start > end) return send(res, 416, '', { 'Content-Range': `bytes */${stat.size}` });
+      const file = await fs.open(full);
+      const part = Buffer.alloc(end - start + 1);
+      await file.read(part, 0, part.length, start);
+      await file.close();
+      return send(res, 206, part, { ...headers, 'Content-Length': part.length, 'Content-Range': `bytes ${start}-${end}/${stat.size}` });
+    }
     return send(res, 200, await fs.readFile(full), headers);
   } catch { return send(res, 404, 'Not found'); }
 }

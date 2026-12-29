@@ -5,7 +5,7 @@ import config from '../config.js';
 import { h, sheet, toast, slug, fmtBytes, clamp, settings } from './util.js';
 import { idb } from './idb.js';
 import { GitHubStore, LocalStore, detectLocal } from './store.js';
-import { parseLetter, generateLetter, newLetter, setIndexLink, isListed, classFor, cleanInline, tidyInline, rowStyle, uid } from './letter.js';
+import { parseLetter, generateLetter, newLetter, setIndexLink, isListed, classFor, cleanInline, tidyInline, rowStyle, uid, isVideoPath } from './letter.js';
 import { bakeImage, editImage, editVideo, kindOf } from './media.js';
 import * as gphotos from './gphotos.js';
 
@@ -290,10 +290,12 @@ function renderBlock(b) {
       tile.dataset.tile = t.id;
       const a = d.createElement('a');
       a.href = t.href || t.src;
-      const img = d.createElement('img');
-      img.draggable = false;
+      const video = isVideoPath(t.src);
+      const img = d.createElement(video ? 'video' : 'img');
+      if (video) { img.muted = true; img.loop = true; img.autoplay = true; img.playsInline = true; }
+      else img.draggable = false;
       if (t.pos) img.style.objectPosition = t.pos;
-      if (t.alt) img.alt = t.alt;
+      if (t.alt) img.setAttribute(video ? 'aria-label' : 'alt', t.alt);
       const fallback = S.store.fallbackUrl?.(t.src);
       if (fallback) img.addEventListener('error', () => { if (img.src !== fallback) img.src = fallback; }, { once: true });
       img.src = urlFor(t.src);
@@ -384,6 +386,11 @@ function wireFrame() {
     else if (block) select(block.dataset.block);
     else select(null);
   });
+  // A second tap on a placed photo or clip opens it for editing again.
+  d.addEventListener('dblclick', (e) => {
+    const t = e.target.closest('[data-tile]') && selTile();
+    if (t && !S.repos) editAsset(t.src);
+  });
   // Every photo sits in a link, and browsers (Firefox above all) start dragging a pressed link.
   d.addEventListener('dragstart', (e) => e.preventDefault());
   d.addEventListener('focusin', (e) => {
@@ -455,14 +462,15 @@ function wireFrame() {
   d.addEventListener('pointerdown', (e) => {
     const tileEl = e.target.closest('[data-tile]');
     if (!S.repos || !tileEl || tileEl.dataset.tile !== S.sel.tile) return;
-    const img = tileEl.querySelector('img');
+    const img = tileEl.querySelector('img, video');
+    const mw = img.naturalWidth || img.videoWidth, mh = img.naturalHeight || img.videoHeight;
     const t = selTile();
-    if (!img.naturalWidth || !t) return;
+    if (!mw || !t) return;
     e.preventDefault();
     const box = img.getBoundingClientRect();
-    const scale = Math.max(box.width / img.naturalWidth, box.height / img.naturalHeight);
+    const scale = Math.max(box.width / mw, box.height / mh);
     const [x, y] = parsePos(t.pos);
-    drag = { img, t, x, y, sx: e.clientX, sy: e.clientY, ex: img.naturalWidth * scale - box.width, ey: img.naturalHeight * scale - box.height };
+    drag = { img, t, x, y, sx: e.clientX, sy: e.clientY, ex: mw * scale - box.width, ey: mh * scale - box.height };
     img.setPointerCapture(e.pointerId);
     snapshot();
   });
@@ -589,26 +597,31 @@ async function blobFor(path) {
   throw new Error('Could not load that picture to edit it.');
 }
 
-// Re-crop a picture or re-cut a clip. Works from the original when this device still has it.
+// Edit a placed or waiting picture again: crop, turn, size and quality; or re-cut a clip.
+// Works from the original when this device still has it, otherwise from the saved picture.
 async function editAsset(path) {
   const meta = S.meta[path];
   const source = meta && S.sources.get(meta.sourceId);
-  const isGif = /\.gif$/i.test(path);
+  const isClip = /\.(gif|webm|mp4)$/i.test(path);
+  const ext = path.split('.').pop().toLowerCase();
   const name = path.split('/').pop().replace(/\.[^.]+$/, '');
   const nameLocked = S.published.has(path);
   let out;
   try {
     if (source && source.kind === 'video') out = await editVideo({ blob: source.blob, name, params: meta.params, nameLocked });
-    else if (isGif) return toast('The video this clip came from is not on this device. Add the video again to cut a new clip.', 'error');
+    else if (isClip) return toast('The video this clip came from is not on this device. Add the video again to cut a new clip.', 'error');
     else if (source) out = await editImage({ blob: source.blob, name, params: meta.params, nameLocked });
     else out = await editImage({ blob: await blobFor(path), name, params: {}, nameLocked });
   } catch (err) { return toast(err.message, 'error'); }
   if (!out) return;
   let target = path;
-  if (!nameLocked && out.name !== name) {
-    target = freePath(out.name, isGif ? 'gif' : 'jpg');
+  const newKind = isClip && out.ext !== ext;             // a GIF re-cut as video, or the other way round
+  if (newKind || (!nameLocked && out.name !== name)) {
+    // The picture moves to a new file: the letter follows it, and the old file goes.
+    target = freePath(nameLocked ? name : out.name, isClip ? out.ext : 'jpg');
     S.pending.delete(path);
     idb.del(`out:${draftKey()}:${path}`);
+    if (S.published.has(path)) S.deletes.add(path);
     S.model.blocks.forEach((b) => (b.tiles || []).forEach((t) => { if (t.src === path) { if (t.href === t.src) t.href = target; t.src = target; } }));
     delete S.meta[path];
   }
@@ -623,7 +636,7 @@ async function clipSource(source) {
     out = await editVideo({ blob: source.blob, name: slug(source.name), params: {} });
   } catch (err) { return toast(err.message, 'error'); }
   if (!out) return null;
-  const path = freePath(out.name, 'gif');
+  const path = freePath(out.name, out.ext);
   setBlob(path, out.blob);
   S.meta[path] = { sourceId: source.id, params: out.params };
   changed();
@@ -678,7 +691,7 @@ function trayItems() {
   const made = new Set(Object.entries(S.meta).filter(([p]) => S.pending.has(p) || (S.published.has(p) && !S.deletes.has(p))).map(([, m]) => m.sourceId));
   const items = [...S.sources.values()].filter((s) => s.kind === 'video' && !made.has(s.id)).map((source) => ({ source }));
   for (const path of new Set([...S.pending.keys(), ...S.published.keys()])) {
-    if (!used.has(path) && !S.deletes.has(path) && /\.(jpe?g|png|gif|webp)$/i.test(path)) items.push({ path });
+    if (!used.has(path) && !S.deletes.has(path) && /\.(jpe?g|png|gif|webp|webm|mp4)$/i.test(path)) items.push({ path });
   }
   return items;
 }
@@ -695,7 +708,7 @@ function renderBar() {
   let items;
   if (t) {
     items = [h('span.ctx', {}, 'Photo'),
-      btn('Crop', () => editAsset(t.src), { primary: true }),
+      btn('Edit', () => editAsset(t.src), { primary: true, title: 'Crop, turn, resize or re-cut it' }),
       btn('Reframe', () => { S.repos = !S.repos; mark(); if (S.repos) toast('Drag the photo to choose the part that shows'); }, { pressed: S.repos }),
       btn('←', () => moveTile(-1), { title: 'Move left' }), btn('→', () => moveTile(1), { title: 'Move right' }),
       btn('Wide', () => { snapshot(); t.cls = t.cls === 'col45' ? (b.tiles.find((x) => x.cls !== 'col45')?.cls || 'col5') : 'col45'; changed(); }, { pressed: t.cls === 'col45' }),
@@ -761,13 +774,14 @@ function openTray() {
             h('button.mini.del', { type: 'button', 'aria-label': `Delete ${item.source.name}`, onclick: () => { deleteSource(item.source); draw(); } }, '✕'));
         }
         const name = item.path.split('/').pop();
-        const img = h('img', { alt: name, loading: 'lazy' });
+        const img = isVideoPath(item.path) ? h('video', { muted: true, loop: true, autoplay: true, playsInline: true, 'aria-label': name }) : h('img', { alt: name, loading: 'lazy' });
+        const waiting = S.pending.get(item.path);
         const fallback = S.store.fallbackUrl?.(item.path);
         if (fallback) img.addEventListener('error', () => { if (img.src !== fallback) img.src = fallback; }, { once: true });
         img.src = urlFor(item.path);
         return h('div.tray-item', {},
-          h('button.thumb', { type: 'button', title: name, onclick: () => { placeAsset(item.path); draw(); } }, img, h('small', {}, name)),
-          h('button.mini.edit', { type: 'button', 'aria-label': `Crop ${name}`, onclick: async () => { await editAsset(item.path); draw(); } }, '✎'),
+          h('button.thumb', { type: 'button', title: name, onclick: () => { placeAsset(item.path); draw(); } }, img, h('small', {}, waiting ? `${name} · ${fmtBytes(waiting.size)}` : name)),
+          h('button.mini.edit', { type: 'button', 'aria-label': `Edit ${name}`, onclick: async () => { await editAsset(item.path); draw(); } }, '✎'),
           h('button.mini.del', { type: 'button', 'aria-label': `Delete ${name}`, onclick: () => { if (!S.published.has(item.path) || confirm(`Delete ${name} from the site?`)) { deleteAsset(item.path); draw(); } } }, '✕'));
       }));
       if (!items.length) grid.append(h('p.empty', {}, 'Nothing waiting. Add photos or videos, crop them here, then tap to place them in the letter.'));

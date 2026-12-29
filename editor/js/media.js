@@ -9,6 +9,17 @@ export const DEFAULTS = {
   photo: { maxW: 1600, maxH: 1200, quality: 0.82 },
   clip: { width: 500, fps: 15, maxSeconds: 12 },
 };
+// A photo is shrunk to fit a 4:3 box this wide.
+const PHOTO_SIZES = [['Small', 800], ['Medium', 1200], ['Standard', 1600], ['Large', 2400]];
+const GIF_COLOURS = [['Full colour', 255], ['128 colours', 128], ['64 colours', 64], ['32 colours', 32]];
+// Bits per pixel per frame for a clip saved as video.
+const VIDEO_QUALITY = [['Small file', 0.05], ['Balanced', 0.1], ['Sharp', 0.22]];
+// What this browser can record, most widely playable first. MP4 plays on every phone; WebM needs a recent iPhone.
+const VIDEO_TYPES = ['video/mp4;codecs=avc1.42E01E', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+export function videoType() {
+  if (typeof MediaRecorder === 'undefined' || !HTMLCanvasElement.prototype.captureStream) return null;
+  return VIDEO_TYPES.find((t) => MediaRecorder.isTypeSupported(t)) || null;
+}
 const FULL = { x: 0, y: 0, w: 1, h: 1 };
 const SHAPES = [['Free', null], ['Original', 'orig'], ['Square', 1], ['4:3', 4 / 3], ['3:4', 3 / 4], ['16:9', 16 / 9]];
 
@@ -130,16 +141,49 @@ function seek(video, t) {
 export function clipSize(video, params) {
   const crop = params.crop || FULL;
   const sw = crop.w * video.videoWidth, sh = crop.h * video.videoHeight;
-  const width = Math.round(Math.min(params.width || DEFAULTS.clip.width, sw));
-  return { width, height: Math.max(2, Math.round((width * sh) / sw)), frames: Math.max(1, Math.round((params.end - params.start) * (params.fps || DEFAULTS.clip.fps))) };
+  let width = Math.round(Math.min(params.width || DEFAULTS.clip.width, sw));
+  let height = Math.max(2, Math.round((width * sh) / sw));
+  if (params.format === 'video') { width -= width % 2; height -= height % 2; }   // video sizes must be even
+  return { width, height, frames: Math.max(1, Math.round((params.end - params.start) * (params.fps || DEFAULTS.clip.fps))) };
 }
 
-// Step through the chosen stretch of a video and encode it as a looping GIF.
+// Play the frames onto a canvas at their real pace while the browser records it.
+async function recordFrames(frames, width, height, fps, type, bitsPerSecond, onProgress) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  const put = (i) => ctx.putImageData(new ImageData(frames[i], width, height), 0, 0);
+  put(0);
+  const stream = canvas.captureStream();          // a frame each time the canvas is drawn on
+  const recorder = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: bitsPerSecond });
+  const chunks = [];
+  recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+  const stopped = new Promise((resolve, reject) => {
+    recorder.onstop = resolve;
+    recorder.onerror = (e) => reject(e.error || new Error('This browser could not record the clip as video. Choose GIF instead.'));
+  });
+  recorder.start();
+  const began = performance.now();
+  for (let i = 0; i < frames.length; i++) {
+    put(i);
+    onProgress(`Recording frame ${i + 1} of ${frames.length}`, 0.5 + (i + 1) / frames.length / 2);
+    await new Promise((r) => setTimeout(r, Math.max(0, began + ((i + 1) * 1000) / fps - performance.now())));
+  }
+  recorder.stop();
+  await stopped;
+  stream.getTracks().forEach((t) => t.stop());
+  const blob = new Blob(chunks, { type: type.split(';')[0] });
+  if (!blob.size) throw new Error('This browser recorded nothing. Choose GIF instead.');
+  return blob;
+}
+
+// Step through the chosen stretch of a video, then write it as a looping GIF or a small silent video.
 export async function bakeClip(video, params, onProgress = () => {}) {
   const crop = params.crop || FULL;
   const fps = params.fps || DEFAULTS.clip.fps;
   const { width, height, frames: count } = clipSize(video, params);
-  if (count * width * height > 48e6) throw new Error('That clip is too long to turn into a GIF at this size. Shorten it or make it narrower.');
+  if (count * width * height > 48e6) throw new Error('That clip is too long at this size. Shorten it or make it narrower.');
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -155,15 +199,23 @@ export async function bakeClip(video, params, onProgress = () => {}) {
     frames.push(ctx.getImageData(0, 0, width, height).data);
     onProgress(`Reading frame ${i + 1} of ${count}`, (i + 1) / count / 2);
   }
+  if (params.format === 'video') {
+    const type = videoType();
+    if (!type) throw new Error('This browser cannot save clips as video. Choose GIF instead.');
+    const bits = Math.max(120000, Math.round(width * height * fps * (params.quality || VIDEO_QUALITY[1][1])));
+    const blob = await recordFrames(frames, width, height, fps, type, bits, onProgress);
+    return { blob, width, height, frames: count, ext: type.includes('mp4') ? 'mp4' : 'webm' };
+  }
   const bytes = await encodeGif(frames, width, height, {
     fps,
     dither: params.dither !== false,
+    colors: params.colors || 255,
     onProgress: async (done, total) => {
       onProgress(`Writing frame ${done} of ${total}`, 0.5 + done / total / 2);
       if (done % 4 === 0) await new Promise((r) => setTimeout(r));
     },
   });
-  return { blob: new Blob([bytes], { type: 'image/gif' }), width, height };
+  return { blob: new Blob([bytes], { type: 'image/gif' }), width, height, frames: count, ext: 'gif' };
 }
 
 const nameField = (name, locked) => h('label.field', {}, h('span', {}, 'File name'),
@@ -185,11 +237,12 @@ function shapeButtons(cropper, original) {
   return row;
 }
 
-// Photo editor. Resolves { blob, name, params } or undefined when cancelled.
+// Photo editor: crop, turn, choose the saved size and quality, and see the result before using it.
+// Resolves { blob, name, params } or undefined when cancelled.
 export async function editImage({ blob, name, params = {}, nameLocked = false }) {
   const bmp = await decodeImage(blob);
   let rotate = params.rotate || 0;
-  return sheet('Crop photo', (close) => {
+  return sheet('Edit photo', (close) => {
     const canvas = h('canvas');
     const stage = h('div.crop-stage', {}, canvas);
     const turnedSize = () => (rotate % 180 ? [bmp.height, bmp.width] : [bmp.width, bmp.height]);
@@ -207,23 +260,51 @@ export async function editImage({ blob, name, params = {}, nameLocked = false })
       ctx.drawImage(bmp, 0, 0);
     };
     paint();
-    const info = h('p.hint');
-    const describe = (r) => {
-      const [rw, rh] = turnedSize();
-      const cw = r.w * rw, ch = r.h * rh;
-      const s = Math.min(1, DEFAULTS.photo.maxW / cw, DEFAULTS.photo.maxH / ch);
-      info.textContent = `Saves as ${Math.round(cw * s)} × ${Math.round(ch * s)} pixels`;
+
+    const startSize = PHOTO_SIZES.some(([, w]) => w === params.maxW) ? params.maxW : DEFAULTS.photo.maxW;
+    const size = h('select', { name: 'size', 'aria-label': 'Size' },
+      ...PHOTO_SIZES.map(([label, w]) => h('option', { value: w, selected: w === startSize }, `${label}: up to ${w} × ${w * 0.75}`)));
+    const quality = h('input', { type: 'range', name: 'quality', min: 40, max: 95, step: 1, value: Math.round((params.quality || DEFAULTS.photo.quality) * 100), 'aria-label': 'Quality' });
+    const qualityNow = h('span');
+    const info = h('p.hint', { role: 'status' });
+    const result = h('img', { alt: 'The photo as it will be saved' });
+    const resultBox = h('div.result', {}, result);
+    let cropper;
+    const current = () => ({ ...params, crop: cropper.rect, rotate, maxW: Number(size.value), maxH: Number(size.value) * 0.75, quality: Number(quality.value) / 100 });
+
+    // Make the real file a moment after the last change, and show it with its size.
+    let latest = null, timer, run = 0;
+    const preview = () => {
+      qualityNow.textContent = quality.value;
+      clearTimeout(timer);
+      timer = setTimeout(async () => {
+        const mine = ++run, next = current();
+        info.textContent = 'Working…';
+        try {
+          const out = await bakeImage(blob, next);
+          if (mine !== run) return;
+          latest = { key: JSON.stringify(next), out };
+          if (result.src) URL.revokeObjectURL(result.src);
+          result.src = URL.createObjectURL(out.blob);
+          info.textContent = `Saves as ${out.width} × ${out.height} pixels · ${fmtBytes(out.blob.size)}`;
+        } catch (err) { if (mine === run) info.textContent = err.message; }
+      }, 250);
     };
-    const cropper = createCropper(stage, { rect: params.crop || FULL, mediaAspect: canvas.width / canvas.height, onChange: describe });
-    describe(cropper.rect);
+    cropper = createCropper(stage, { rect: params.crop || FULL, mediaAspect: canvas.width / canvas.height, onChange: preview });
+    size.addEventListener('change', preview);
+    quality.addEventListener('input', preview);
+    preview();
+
     const nameInput = nameField(name, nameLocked);
     const use = h('button.primary', {
       type: 'button',
       onclick: async () => {
         use.disabled = true;
-        const next = { ...params, crop: cropper.rect, rotate };
+        clearTimeout(timer);
+        run++;
+        const next = current();
         try {
-          const out = await bakeImage(blob, next);
+          const out = latest && latest.key === JSON.stringify(next) ? latest.out : await bakeImage(blob, next);
           close({ blob: out.blob, name: slug(nameInput.querySelector('input').value), params: next });
         } catch (err) { toast(err.message, 'error'); use.disabled = false; }
       },
@@ -233,8 +314,12 @@ export async function editImage({ blob, name, params = {}, nameLocked = false })
       shapeButtons(cropper, () => canvas.width / canvas.height),
       h('div.tools', {},
         h('button', { type: 'button', onclick: () => { rotate = (rotate + 90) % 360; paint(); cropper.setMediaAspect(canvas.width / canvas.height); cropper.reset(); } }, '⟳ Turn'),
-        h('button', { type: 'button', onclick: () => cropper.reset() }, 'Whole photo'),
-        info),
+        h('button', { type: 'button', onclick: () => cropper.reset() }, 'Whole photo')),
+      h('div.tools', {},
+        h('label.inline', {}, 'Size ', size),
+        h('label.inline', {}, 'Quality ', quality, qualityNow)),
+      info,
+      h('details', { open: true }, h('summary', {}, 'Result at actual size (scroll to look around)'), resultBox),
       nameInput,
       h('div.actions', {}, h('button', { type: 'button', onclick: () => close() }, 'Cancel'), use),
     ];
@@ -258,10 +343,24 @@ export async function editVideo({ blob, name, params = {}, nameLocked = false })
     const startLabel = h('strong'), endLabel = h('strong');
     const width = h('input', { type: 'number', min: 120, max: 800, step: 10, value: params.width || DEFAULTS.clip.width, inputMode: 'numeric' });
     const fps = h('select', {}, ...[10, 15, 20].map((n) => h('option', { value: n, selected: n === (params.fps || DEFAULTS.clip.fps) }, `${n} per second`)));
-    const info = h('p.hint');
-    const current = () => ({ crop: cropper.rect, start, end, width: clamp(Number(width.value) || DEFAULTS.clip.width, 120, 800), fps: Number(fps.value) });
+    const type = videoType();
+    const format = h('select', { name: 'format', 'aria-label': 'Format' },
+      h('option', { value: 'gif', selected: params.format !== 'video' }, 'GIF (plays everywhere)'),
+      type ? h('option', { value: 'video', selected: params.format === 'video' }, `Video, ${type.includes('mp4') ? 'MP4' : 'WebM'} (much smaller)`) : null);
+    const colors = h('select', { name: 'colors', 'aria-label': 'Colours' }, ...GIF_COLOURS.map(([label, n]) => h('option', { value: n, selected: n === (params.colors || 255) }, label)));
+    const dither = h('input', { type: 'checkbox', name: 'dither', checked: params.dither !== false });
+    const sharpness = h('select', { name: 'quality', 'aria-label': 'Video quality' }, ...VIDEO_QUALITY.map(([label, q]) => h('option', { value: q, selected: q === (params.quality || VIDEO_QUALITY[1][1]) }, label)));
+    const gifOnly = h('span.tools', {}, h('label.inline', {}, 'Colours ', colors), h('label.inline', {}, dither, ' Smooth shading'));
+    const videoOnly = h('span.tools', {}, h('label.inline', {}, 'Quality ', sharpness));
+    const info = h('p.hint', { role: 'status' });
+    const current = () => ({
+      crop: cropper.rect, start, end, width: clamp(Number(width.value) || DEFAULTS.clip.width, 120, 800), fps: Number(fps.value),
+      format: format.value, colors: Number(colors.value), dither: dither.checked, quality: Number(sharpness.value),
+    });
 
     function summary() {
+      gifOnly.hidden = format.value !== 'gif';
+      videoOnly.hidden = format.value !== 'video';
       const size = clipSize(video, current());
       const long = end - start > DEFAULTS.clip.maxSeconds;
       info.textContent = `${(end - start).toFixed(1)} seconds · ${size.frames} frames · ${size.width} × ${size.height}` + (long ? ' · long clips make very large files' : '');
@@ -292,6 +391,7 @@ export async function editVideo({ blob, name, params = {}, nameLocked = false })
     scrub.addEventListener('input', () => { stop(); show(Number(scrub.value)); });
     width.addEventListener('input', summary);
     fps.addEventListener('change', summary);
+    format.addEventListener('change', summary);
 
     const edge = (label, value, set) => h('div.edge', {}, h('span', {}, label, ' ', value),
       h('button', { type: 'button', 'aria-label': `${label} earlier`, onclick: () => set(-0.1) }, '−'),
@@ -300,6 +400,19 @@ export async function editVideo({ blob, name, params = {}, nameLocked = false })
 
     const progress = h('progress', { max: 1, value: 0, hidden: true });
     const nameInput = nameField(name, nameLocked);
+    const editView = h('div.clip-edit');
+    const resultView = h('div.clip-result', { hidden: true });
+    let made = null;
+
+    // Nothing is placed until the result has been seen: make it, show it with its size, then use it or adjust.
+    const showEdit = () => {
+      if (made) URL.revokeObjectURL(made.url);
+      made = null;
+      resultView.hidden = true; editView.hidden = false;
+      back.hidden = true; use.hidden = true; make.hidden = false; make.disabled = false;
+      progress.hidden = true;
+      summary();
+    };
     const make = h('button.primary', {
       type: 'button',
       onclick: async () => {
@@ -309,20 +422,30 @@ export async function editVideo({ blob, name, params = {}, nameLocked = false })
         const next = current();
         try {
           const out = await bakeClip(video, next, (text, frac) => { info.textContent = text; progress.value = frac; });
-          toast(`GIF made: ${fmtBytes(out.blob.size)}`);
-          close({ blob: out.blob, name: slug(nameInput.querySelector('input').value), params: next });
+          made = { out, next, url: URL.createObjectURL(out.blob) };
+          const shown = out.ext === 'gif' ? h('img', { src: made.url, alt: 'The clip as it will be saved' })
+            : h('video', { src: made.url, autoplay: true, loop: true, muted: true, playsInline: true });
+          resultView.replaceChildren(...[
+            h('div.stage-wrap', {}, shown),
+            h('p.hint', { role: 'status' }, `${out.ext === 'gif' ? 'GIF' : out.ext === 'mp4' ? 'MP4 video' : 'WebM video'} · ${out.width} × ${out.height} · ${out.frames} frames · ${fmtBytes(out.blob.size)}`),
+            out.ext === 'webm' ? h('p.hint', {}, 'WebM plays in Chrome, Firefox and recent iPhones (iOS 17.4 or newer), not older ones. GIF plays everywhere.') : null].filter(Boolean));
+          editView.hidden = true; resultView.hidden = false;
+          make.hidden = true; back.hidden = false; use.hidden = false;
         } catch (err) {
           toast(err.message, 'error');
-          make.disabled = false;
-          progress.hidden = true;
-          summary();
+          showEdit();
         }
       },
-    }, 'Make GIF');
+    }, 'Preview');
+    const back = h('button', { type: 'button', hidden: true, onclick: showEdit }, 'Adjust');
+    const use = h('button.primary', {
+      type: 'button', hidden: true,
+      onclick: () => close({ blob: made.out.blob, ext: made.out.ext, name: slug(nameInput.querySelector('input').value), params: made.next }),
+    }, 'Use clip');
 
     refresh();
     show(start);
-    return [
+    editView.append(
       h('div.stage-wrap', {}, stage),
       h('div.scrub-row', {}, scrub, now),
       h('div.edges', {},
@@ -331,12 +454,16 @@ export async function editVideo({ blob, name, params = {}, nameLocked = false })
         playBtn),
       shapeButtons(cropper, () => video.videoWidth / video.videoHeight),
       h('div.tools', {},
+        h('label.inline', {}, 'Save as ', format),
         h('label.inline', {}, 'Width ', width, ' px'),
         h('label.inline', {}, 'Frames ', fps),
         h('button', { type: 'button', onclick: () => cropper.reset() }, 'Whole frame')),
-      info, progress,
+      h('div.tools', {}, gifOnly, videoOnly),
+      info, progress);
+    return [
+      editView, resultView,
       nameInput,
-      h('div.actions', {}, h('button', { type: 'button', onclick: () => close() }, 'Cancel'), make),
+      h('div.actions', {}, h('button', { type: 'button', onclick: () => close() }, 'Cancel'), back, make, use),
     ];
   }, { wide: true });
 

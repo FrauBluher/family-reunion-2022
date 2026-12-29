@@ -36,11 +36,14 @@ export function tidyInline(html) {
   return html.replace(/\s+/g, ' ').replace(/\s*<br>\s*/g, '<br>').replace(/(<br>)+$/, '').trim();
 }
 
+// Clips saved as video play like GIFs: silent, looping, no controls.
+export const isVideoPath = (path) => /\.(webm|mp4)$/i.test(path || '');
+
 function parseRow(el) {
   const style = el.getAttribute('style') || '';
   const tiles = [];
   for (const child of el.children) {
-    const img = child.querySelector('img');
+    const img = child.querySelector('img, video');
     const a = child.querySelector('a');
     if (child.tagName !== 'DIV' || !img || child.children.length !== 1) return null;
     const pos = /object-position\s*:\s*([^;]+)/i.exec(img.getAttribute('style') || '');
@@ -50,7 +53,7 @@ function parseRow(el) {
       src: img.getAttribute('src') || '',
       href: a ? a.getAttribute('href') || '' : '',
       pos: pos ? pos[1].trim() : '',
-      alt: img.getAttribute('alt') || '',
+      alt: img.getAttribute('alt') || img.getAttribute('aria-label') || '',
     });
   }
   if ([...el.childNodes].some((n) => n.nodeType === 3 && n.nodeValue.trim())) return null;
@@ -86,6 +89,10 @@ export function parseLetter(html, Parser = globalThis.DOMParser) {
 
 export function tileHtml(t) {
   const style = t.pos ? ` style="object-position: ${esc(t.pos)};"` : '';
+  if (isVideoPath(t.src)) {
+    const label = t.alt ? ` aria-label="${esc(t.alt)}"` : '';
+    return `        <div class="${esc(t.cls)}">\n            <video${style} src="${esc(t.src)}"${label} autoplay loop muted playsinline></video>\n        </div>`;
+  }
   const alt = t.alt ? ` alt="${esc(t.alt)}"` : '';
   const img = `<img${style} src="${esc(t.src)}"${alt} loading="lazy">`;
   return `        <div class="${esc(t.cls)}">\n            <a href="${esc(t.href || t.src)}">${img}</a>\n        </div>`;

@@ -1,11 +1,12 @@
-// node editor/test/browser.test.mjs [--browser firefox|chromium] [--show] [--keep]
+// node editor/test/browser.test.mjs [--browser firefox|chromium] [--phone] [--show] [--keep] [--shots DIR]
 //
 // Drives the editor in a real browser, from a throwaway copy of the site: types a letter,
-// adds a sideways phone photo, crops and reframes it, clips a video into a GIF, saves, and
+// adds a sideways phone photo, edits it twice, clips videos into a GIF and a small video, saves, and
 // checks the files that land in the folder. Nothing in this checkout is changed.
 //
 // Needs only Node, ffmpeg and the browser's own driver (geckodriver or chromedriver);
-// editor/setup.sh --test installs them. --show opens a window; --keep leaves the copy behind.
+// editor/setup.sh --test installs them. --phone uses a phone-sized window; --show opens a window;
+// --keep leaves the copy behind; --shots saves pictures of the editing sheets into a folder.
 
 import { spawn, execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -19,6 +20,8 @@ const repo = path.resolve(here, '../..');
 const args = process.argv.slice(2);
 const browser = args.includes('--browser') ? args[args.indexOf('--browser') + 1] : 'firefox';
 const show = args.includes('--show');
+const phone = args.includes('--phone');
+const shots = args.includes('--shots') ? path.resolve(args[args.indexOf('--shots') + 1]) : null;
 const ELEMENT = 'element-6066-11e4-a52e-4f735466cecf';
 const KEY = { enter: '\uE007', backspace: '\uE003', shift: '\uE008', home: '\uE011', end: '\uE010' };
 
@@ -83,11 +86,11 @@ function probe(file) {
   return { width, height, frames };
 }
 
-// A 400 × 200 JPEG that says "turn me a quarter" and carries a location note, as a phone's would.
+// A 2000 × 1000 JPEG that says "turn me a quarter" and carries a location note, as a phone's would.
 const SECRET = 'TEST-LOCATION-38.02N-122.54W';
 function makeMedia() {
   const plain = path.join(work, 'plain.jpg');
-  ffmpeg('-f', 'lavfi', '-i', 'testsrc=size=400x200:rate=1', '-frames:v', '1', plain);
+  ffmpeg('-f', 'lavfi', '-i', 'testsrc=size=2000x1000:rate=1', '-frames:v', '1', plain);
   const jpg = fs.readFileSync(plain);
   const text = Buffer.from(`${SECRET}\0`);
   const tiff = Buffer.alloc(38 + text.length);
@@ -154,11 +157,11 @@ async function startBrowser() {
   await until(async () => (await (await fetch(`${base}/status`)).json()).value.ready, 'the browser driver to start');
   const options = browser === 'firefox'
     ? { browserName: 'firefox', 'moz:firefoxOptions': { args: show ? [] : ['-headless'] } }
-    : { browserName: 'chrome', 'goog:chromeOptions': { args: [...(show ? [] : ['--headless=new']), '--window-size=1200,900'] } };
+    : { browserName: 'chrome', 'goog:chromeOptions': { args: [...(show ? [] : ['--headless=new']), `--window-size=${phone ? '400,820' : '1200,900'}`] } };
   const made = await wd('POST', '/session', { capabilities: { alwaysMatch: options } });
   session = made.sessionId;
   await wd('POST', '/timeouts', { script: 180000, implicit: 0 });
-  await wd('POST', '/window/rect', { width: 1200, height: 900 }).catch(() => {});
+  await wd('POST', '/window/rect', phone ? { width: 400, height: 820 } : { width: 1200, height: 900 }).catch(() => {});
   return `${made.capabilities.browserName} ${made.capabilities.browserVersion}`;
 }
 const js = (script, ...a) => wd('POST', '/execute/sync', { script, args: a });
@@ -181,6 +184,12 @@ const press = (...keys) => wd('POST', '/actions', {
   actions: [{ type: 'key', id: 'keys', actions: [...keys.map((value) => ({ type: 'keyDown', value })), ...keys.reverse().map((value) => ({ type: 'keyUp', value }))] }],
 });
 
+async function shot(name) {
+  if (!shots) return;
+  fs.mkdirSync(shots, { recursive: true });
+  fs.writeFileSync(path.join(shots, `${browser}${phone ? '-phone' : ''}-${name}.png`), Buffer.from(await wd('GET', '/screenshot'), 'base64'));
+}
+
 const blocks = () => js(`return top.letterEditor.S.model.blocks.map((b) => b.type === 'row'
   ? { type: 'row', tiles: b.tiles.map((t) => ({ src: t.src, cls: t.cls, pos: t.pos })) } : { type: b.type, html: b.html });`);
 const state = () => js(`return top.document.getElementById('state').textContent;`);
@@ -188,11 +197,21 @@ const state = () => js(`return top.document.getElementById('state').textContent;
 const sheetTitle = () => js(`const d = [...top.document.querySelectorAll('dialog[open]')].pop(); return d ? d.querySelector('h2').textContent : '';`);
 const typeKeys = (text) => wd('POST', '/actions', { actions: [{ type: 'key', id: 'keys', actions: [...text].flatMap((value) => [{ type: 'keyDown', value }, { type: 'keyUp', value }]) }] });
 const pendingSize = (p) => jsAsync(`const b = top.letterEditor.S.pending.get(arguments[0]); if (!b) return null;
-  const bmp = await createImageBitmap(b); return [bmp.width, bmp.height, b.type];`, p);
+  if (b.type.startsWith('video/')) return [0, 0, b.type, b.size];
+  const bmp = await createImageBitmap(b); return [bmp.width, bmp.height, b.type, b.size];`, p);
+// The line under a preview, such as "Saves as 600 × 600 pixels · 41 KB".
+const statusLine = () => js(`const d = [...document.querySelectorAll('dialog[open]')].pop();
+  return d ? [...d.querySelectorAll('[role=status]')].filter((e) => e.offsetParent).map((e) => e.textContent).join(' | ') : '';`);
+const choose = (name, value) => js(`const el = [...document.querySelectorAll('dialog[open]')].pop().querySelector('[name=' + arguments[0] + ']');
+  if (el.type === 'checkbox') el.checked = arguments[1]; else el.value = arguments[1];
+  el.dispatchEvent(new Event(el.tagName === 'SELECT' || el.type === 'checkbox' ? 'change' : 'input', { bubbles: true }));`, name, value);
+const kilobytes = (text) => { const m = /· ([\d.]+) (KB|MB)$/.exec(text.split(' | ')[0]); return m ? Number(m[1]) * (m[2] === 'MB' ? 1000 : 1) : NaN; };
 
 // ---------------------------------------------------------------- the checks
 
-async function clipVideo(file, name) {
+async function clipVideo(file, name, asVideo) {
+  const kind = path.extname(file).slice(1);
+  const waiting = await js(`return top.letterEditor.S.pending.size;`);
   await click(await css('#media'));
   await until(async () => (await sheetTitle()) === 'Photos and clips', 'the photo tray to open');
   await type(await css('dialog[open] input[type=file]'), file);
@@ -200,13 +219,35 @@ async function clipVideo(file, name) {
   const width = await css('dialog[open] input[type=number]');
   await wd('POST', `/element/${width}/clear`, {});
   await type(width, '160');
-  await click(await button('//dialog[@open]', 'Make GIF'));
-  await until(async () => (await sheetTitle()) === 'Photos and clips', 'the GIF to be made', 150000);
+  await shot(`clip-${kind}`);
+  const preview = async () => {
+    await click(await button('//dialog[@open]', 'Preview'));
+    return until(async () => { const t = await statusLine(); return / · 160 × 120 · \d+ frames · /.test(t) && t; }, 'the clip preview', 150000);
+  };
+  let ext = 'gif';
+  if (asVideo) {
+    await choose('format', 'video');
+    const line = await preview();
+    ext = line.startsWith('MP4') ? 'mp4' : 'webm';
+    check(/^(MP4|WebM) video · 160 × 120 · 30 frames · [\d.]+ KB/.test(line), `a ${kind} video previews as a small looping video with its size`, line);
+    check(await js(`const v = document.querySelector('dialog[open] .clip-result video'); return !!v && v.loop && v.muted;`), 'the preview plays the video result itself');
+  } else {
+    const full = await preview();
+    check(/^GIF · 160 × 120 · 30 frames · [\d.]+ KB$/.test(full) && !(await js(`return document.querySelector('dialog[open] .clip-result').textContent.includes('null');`)), `a ${kind} video previews as a GIF with its size`, full);
+    await click(await button('//dialog[@open]', 'Adjust'));
+    await choose('colors', '32');
+    const few = await preview();
+    check(kilobytes(few) < kilobytes(full), 'fewer colours make a smaller GIF, shown before it is used', `${full}  →  ${few}`);
+  }
+  await shot(`clip-${kind}-result`);
+  check(await js(`return top.letterEditor.S.pending.size;`) === waiting, 'nothing is added to the letter until the preview is accepted');
+  await click(await button('//dialog[@open]', 'Use clip'));
+  await until(async () => (await sheetTitle()) === 'Photos and clips', 'the clip to be placed');
   await click(await button('//dialog[@open]', 'Done'));
-  const gif = `2026pics/${name}.gif`;
-  const size = await pendingSize(gif);
-  check(size && size[0] === 160 && size[1] === 120 && size[2] === 'image/gif', `a ${path.extname(file).slice(1)} video becomes a 160 × 120 GIF`, JSON.stringify(size));
-  return gif;
+  const out = `2026pics/${name}.${ext}`;
+  const size = await pendingSize(out);
+  check(!!size && size[2] === (ext === 'gif' ? 'image/gif' : `video/${ext}`), `the ${ext} clip is waiting to be saved`, JSON.stringify(size));
+  return out;
 }
 
 async function run() {
@@ -253,7 +294,11 @@ async function run() {
   await click(await button('//nav[@id="bar"]', 'B'));
   now = await blocks();
   check(/^<(b|strong)>First line.*after the break<\/(b|strong)>$/.test(now[2].html), 'the B button makes the selected words bold', JSON.stringify(now[2]));
-  await click(await css('#undo'));
+  if (await js(`return getComputedStyle(document.getElementById('undo')).display !== 'none';`)) await click(await css('#undo'));
+  else {   // on a narrow phone Undo lives under More
+    await click(await css('#more'));
+    await click(await find('xpath', '//dialog[@open]//button[span[normalize-space()="Undo"]]'));
+  }
   now = await blocks();
   check(now.length === 6 && now[2].html === 'First line of the test letter' && now[3].html === 'Second paragraph', 'Undo brings back the two paragraphs', JSON.stringify(now.slice(2, 4)));
   await js(`const S = top.letterEditor.S; S.model.blocks.splice(2, S.model.blocks.length - 4, { id: 'btest', type: 'p', html: 'A line of the test letter', align: '', cls: '' }); top.letterEditor.render();`);
@@ -265,7 +310,7 @@ async function run() {
   await until(() => js(`return !!document.querySelector('dialog[open] .tray-item img');`), 'the photo to appear in the tray', 30000);
   const jpg = '2026pics/img_2041_beach.jpg';
   let size = await pendingSize(jpg);
-  check(size && size[0] === 200 && size[1] === 400 && size[2] === 'image/jpeg', 'a sideways phone photo is stood upright and saved as a JPEG', JSON.stringify(size));
+  check(size && size[0] === 600 && size[1] === 1200 && size[2] === 'image/jpeg', 'a sideways phone photo is stood upright and shrunk to a 600 × 1200 JPEG', JSON.stringify(size));
   await click(await css('dialog[open] .tray-item button.thumb'));
   await click(await button('//dialog[@open]', 'Done'));
   now = await blocks();
@@ -290,20 +335,45 @@ async function run() {
   check(/^50% \d+%$/.test(pos) && pos !== '50% 50%', 'dragging a photo in Reframe moves it inside its frame', JSON.stringify(pos));
   check((await js(`return location.href;`)) === url, 'the drag did not carry the browser off to the picture');
 
-  // --- crop
-  await click(await button('//nav[@id="bar"]', 'Crop'));
-  await until(async () => (await sheetTitle()) === 'Crop photo', 'the crop sheet to open');
+  // --- edit a placed photo: crop, then again for size and quality
+  await click(await button('//nav[@id="bar"]', 'Edit'));
+  await until(async () => (await sheetTitle()) === 'Edit photo', 'the photo editor to open');
   await click(await button('//dialog[@open]', 'Square'));
+  let line = await until(async () => { const t = await statusLine(); return /^Saves as 1000 × 1000 pixels · /.test(t) && t; }, 'the square crop preview');
+  check(await js(`const i = document.querySelector('dialog[open] .result img'); return i.naturalWidth === 1000 && i.naturalHeight === 1000;`), 'the result is shown at actual size before it is used', line);
   await click(await button('//dialog[@open]', 'Use photo'));
   await until(async () => (await sheetTitle()) === '', 'the crop to finish');
   size = await pendingSize(jpg);
-  check(size && size[0] === size[1] && size[0] >= 198 && size[0] <= 200, 'a square crop gives a square picture', JSON.stringify(size));
+  check(size && size[0] === 1000 && size[1] === 1000, 'a square crop gives a square picture', JSON.stringify(size));
+  const squareBytes = size[3];
 
-  // --- video to GIF
+  await frame('#canvas');
+  await wd('POST', '/actions', { actions: [{ type: 'pointer', id: 'mouse', parameters: { pointerType: 'mouse' }, actions: [
+    { type: 'pointerMove', origin: { [ELEMENT]: await css('[data-tile] img') }, x: 0, y: 0 },
+    { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 }, { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 }] }] });
+  await wd('DELETE', '/actions');
+  await frame(null);
+  await until(async () => (await sheetTitle()) === 'Edit photo', 'a double tap on a placed photo to open the editor again');
+  check(true, 'a placed photo opens for editing again with a double tap');
+  await until(async () => /^Saves as 1000 × 1000 pixels · /.test(await statusLine()), 'the earlier crop to be remembered');
+  check(true, 'the editor remembers the earlier crop');
+  await choose('size', '800');
+  await choose('quality', '50');
+  line = await until(async () => { const t = await statusLine(); return /^Saves as 600 × 600 pixels · /.test(t) && t; }, 'the smaller size preview');
+  await shot('photo');
+  check(kilobytes(line) * 1000 < squareBytes, 'a smaller size and lower quality show a smaller file before anything is saved', `${line} (was ${squareBytes} bytes)`);
+  await click(await button('//dialog[@open]', 'Use photo'));
+  await until(async () => (await sheetTitle()) === '', 'the resize to finish');
+  size = await pendingSize(jpg);
+  check(size && size[0] === 600 && size[1] === 600 && size[3] < squareBytes, 'the photo is replaced by the smaller one', JSON.stringify(size));
+
+  // --- video to GIF, and to a small looping video
   const playsMp4 = await js(`return document.createElement('video').canPlayType('video/mp4; codecs="avc1.42E01E"') !== '';`);
-  const gifs = [];
-  if (media.clips.webm) gifs.push(await clipVideo(media.clips.webm, 'porch_webm'));
-  if (media.clips.mp4 && playsMp4) gifs.push(await clipVideo(media.clips.mp4, 'porch_mp4'));
+  const records = await jsAsync(`return (await import('/editor/js/media.js')).videoType();`);
+  console.log(`  note  this browser records clips as: ${records || 'GIF only'}`);
+  const clips = [];
+  if (media.clips.webm) clips.push(await clipVideo(media.clips.webm, 'porch_webm', false));
+  if (media.clips.mp4 && playsMp4) clips.push(await clipVideo(media.clips.mp4, 'porch_mp4', !!records));
   else console.log(`  note  phone-style MP4 video was not tried: ${media.clips.mp4 ? 'this browser cannot play H.264 here' : 'this ffmpeg cannot make one'}`);
 
   // --- save, and what lands in the folder
@@ -316,12 +386,24 @@ async function run() {
   const saved = fs.readFileSync(path.join(site, jpg));
   check(!saved.includes('Exif') && !saved.includes(SECRET), 'the saved photo carries no camera metadata or location');
   const savedSize = probe(path.join(site, jpg));
-  check(savedSize.width === savedSize.height, 'the saved photo is the cropped one', JSON.stringify(savedSize));
-  for (const gif of gifs) {
-    const g = probe(path.join(site, gif));
-    check(g.width === 160 && g.height === 120 && g.frames >= 28 && g.frames <= 31, `${gif} is a 2 second, 15 frames a second GIF`, JSON.stringify(g));
+  check(savedSize.width === 600 && savedSize.height === 600, 'the saved photo is the cropped, resized one', JSON.stringify(savedSize));
+  for (const clip of clips) {
+    const g = probe(path.join(site, clip));
+    if (clip.endsWith('.gif')) {
+      check(g.width === 160 && g.height === 120 && g.frames >= 28 && g.frames <= 31, `${clip} is a 2 second, 15 frames a second GIF`, JSON.stringify(g));
+      continue;
+    }
+    check(g.width === 160 && g.height === 120 && g.frames >= 20 && g.frames <= 34, `${clip} is a 160 × 120 video of about 30 frames`, JSON.stringify(g));
+    check(page.includes(`<video src="${clip}" autoplay loop muted playsinline></video>`), 'the letter shows it as a silent looping video');
+    const loops = await jsAsync(`const v = document.createElement('video'); v.muted = true; v.loop = true; v.src = '/' + arguments[0]; document.body.append(v);
+      await v.play(); let last = 0, wrapped = false; const end = Date.now() + 12000;
+      while (!wrapped && Date.now() < end) { await new Promise((r) => setTimeout(r, 40)); if (v.currentTime < last - 0.3) wrapped = true; last = v.currentTime; }
+      v.remove(); return wrapped;`, clip);
+    check(loops, 'the saved video plays and loops from the folder');
   }
   check(fs.readFileSync(path.join(site, 'index.html'), 'utf8') === fs.readFileSync(path.join(repo, 'index.html'), 'utf8'), 'the home page is left alone until the letter is linked');
+
+  await shot('letter');
 
   // --- reading it back, and old letters
   await wd('POST', '/url', { url });
@@ -344,7 +426,7 @@ async function run() {
   await sleep(700);
   await wd('POST', '/url', { url });
   await until(async () => (await state()) === 'Unsaved changes', 'the unsaved change to come back after a reload');
-  check((await blocks()).find((b) => b.type === 'row').tiles.length === gifs.length, 'unsaved work is restored after a reload');
+  check((await blocks()).find((b) => b.type === 'row').tiles.length === clips.length, 'unsaved work is restored after a reload');
 
   // --- the hosted way: no local server behind it, so it must ask for a token
   await wd('POST', '/url', { url: `http://localhost:${plainPort}/editor/` });
