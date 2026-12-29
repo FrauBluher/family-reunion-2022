@@ -112,6 +112,7 @@ async function connect() {
 
 async function loadLetters(prefer) {
   status('Loading…');
+  S.store.readText('letters.css').then((css) => { styleBytes = css ? new Blob([css.text]).size : 0; if (S.path) status(); }).catch(() => {});
   let files;
   try {
     files = await S.store.list('');
@@ -241,12 +242,81 @@ async function save() {
   }
 }
 
+// What a visitor downloads to see the letter as it stands: the page, its style sheet, and every
+// picture and clip placed in it. Files waiting in the tray are uploaded on Save but not counted.
+let styleBytes = 0;
+function pageWeight() {
+  const page = new Blob([generateLetter(S.model)]).size;
+  const media = [];
+  const seen = new Set();
+  let unknown = 0;
+  for (const b of S.model.blocks) {
+    for (const t of b.tiles || []) {
+      if (seen.has(t.src)) continue;
+      seen.add(t.src);
+      const size = S.pending.has(t.src) ? S.pending.get(t.src).size : S.published.get(t.src);
+      if (size == null) unknown++;
+      else media.push({ path: t.src, size, block: b.id, tile: t.id });
+    }
+  }
+  media.sort((a, b) => b.size - a.size);
+  const pictures = media.reduce((n, m) => n + m.size, 0);
+  const tray = trayItems().filter((i) => i.path && S.pending.has(i.path)).reduce((n, i) => n + S.pending.get(i.path).size, 0);
+  return { page, style: styleBytes, media, pictures, unknown, tray, total: page + styleBytes + pictures };
+}
+
+// The same count for a letter already on the site, to compare against.
+async function savedWeight(path) {
+  const page = await S.store.readText(path);
+  if (!page) return null;
+  const srcs = new Set([...page.text.matchAll(/<(?:img|video)[^>]*\ssrc="([^"]+)"/g)].map((m) => m[1]));
+  const sizes = new Map();
+  for (const dir of new Set([...srcs].map((src) => src.split('/').slice(0, -1).join('/')))) {
+    for (const f of await S.store.list(dir)) sizes.set(f.path, f.size);
+  }
+  let total = new Blob([page.text]).size + styleBytes, count = 0;
+  for (const src of srcs) if (sizes.has(src)) { total += sizes.get(src); count++; }
+  return { total, count };
+}
+
+function openWeight() {
+  const w = pageWeight();
+  return sheet('Page size', (close) => {
+    const others = h('p.hint', {}, S.letters.length > 1 ? 'Looking up the earlier letters…' : '');
+    (async () => {
+      const lines = [];
+      for (const path of S.letters.filter((p) => p !== S.path).slice(0, 4)) {
+        const saved = await savedWeight(path).catch(() => null);
+        if (saved) lines.push(`${path.slice(0, 4)}: ${fmtBytes(saved.total)} with ${saved.count} pictures`);
+      }
+      others.textContent = lines.length ? `Earlier letters, for comparison. ${lines.join(' · ')}` : '';
+    })();
+    return [
+      h('p', { role: 'status' }, `${fmtBytes(w.total)} to load this letter: ${fmtBytes(w.pictures)} of pictures and clips (${w.media.length}), ${fmtBytes(w.page + w.style)} for the page itself.`),
+      h('p.hint', {}, 'Counted as it stands now, before saving. Pictures far down the page load only when a reader scrolls to them.',
+        w.unknown ? ` ${w.unknown} picture${w.unknown === 1 ? ' is' : 's are'} kept somewhere else and not counted.` : '',
+        w.tray ? ` Waiting in the tray, not in the letter: ${fmtBytes(w.tray)}; Save uploads those too.` : ''),
+      w.media.length ? h('ul.weights', {}, ...w.media.map((m) => h('li', {},
+        h('button', {
+          type: 'button', title: 'Edit it to make it smaller', style: `--share: ${Math.round((m.size / w.media[0].size) * 100)}%`,
+          onclick: () => { close(); select(m.block, m.tile); doc().querySelector(`[data-tile="${m.tile}"]`)?.scrollIntoView({ block: 'center' }); editAsset(m.path); },
+        }, h('span', {}, m.path.split('/').pop()), h('b', {}, fmtBytes(m.size)))))) : null,
+      w.media.length ? h('p.hint', {}, 'Largest first. Tap one to edit it: a smaller size, a lower quality, fewer colours, or video in place of a GIF.') : null,
+      others,
+      h('div.actions', {}, h('button.primary', { type: 'button', onclick: () => close() }, 'Done')),
+    ];
+  });
+}
+
 function status(text) {
   const tray = trayItems().length;
   $('media').textContent = tray ? `Photos (${tray})` : 'Photos';
   $('state').textContent = text || (S.dirty ? 'Unsaved changes' : S.path ? 'Saved' : '');
   $('state').classList.toggle('dirty', !text && S.dirty);
   $('save').classList.toggle('primary', S.dirty);
+  const total = S.path ? pageWeight().total : 0;
+  $('weight').textContent = S.path ? `Page ${fmtBytes(total)}` : '';
+  $('weight').classList.toggle('heavy', total > 20e6);
 }
 
 // ---------------------------------------------------------------- the preview
@@ -971,6 +1041,7 @@ async function start() {
   $('letter').addEventListener('change', (e) => (e.target.value === '+' ? createLetter() : openLetter(e.target.value)));
   $('save').addEventListener('click', save);
   $('media').addEventListener('click', () => openTray());
+  $('weight').addEventListener('click', openWeight);
   $('undo').addEventListener('click', undo);
   $('more').addEventListener('click', openMenu);
   window.addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); save(); } });
@@ -981,4 +1052,4 @@ async function start() {
 start();
 
 // Handles for the browser checks.
-window.letterEditor = { S, importFiles, placeAsset, save, render };
+window.letterEditor = { S, importFiles, placeAsset, save, render, pageWeight };

@@ -36,11 +36,15 @@ button.icon { border: 0; min-width: 36px; padding: 0; font-size: 18px; }
 #state.dirty { color: var(--warn); }
 #where { color: var(--soft); font-size: 12px; }
 #undo, #more { min-width: 40px; padding: 0; font-size: 18px; }
+#weight { min-height: 30px; padding: 0 10px; border-radius: 15px; font-size: 13px; white-space: nowrap; }
+#weight:empty { display: none; }
+#weight.heavy { color: var(--warn); border-color: currentColor; }
 @media (max-width: 720px) {
   #where { display: none; }
   #top { gap: 6px; flex-wrap: wrap; row-gap: 4px; }
   #top select { flex: 1; min-width: 0; }
-  #state { order: 9; flex-basis: 100%; font-size: 12px; }
+  #state { order: 9; flex: 1 1 calc(100% - 130px); font-size: 12px; }   /* second line, shared with the page size */
+  #weight { order: 10; }
 }
 @media (max-width: 460px) { #undo { display: none; } }   /* Undo is also under More */
 
@@ -168,3 +172,10 @@ pre.commands { margin: 0; padding: 10px 12px; background: var(--wash); border: 1
 .result img { display: block; max-width: none; }
 .clip-result .stage-wrap img, .clip-result .stage-wrap video { display: block; max-width: 100%; max-height: min(52dvh, 560px); }
 .clip-edit, .clip-result { display: flex; flex-direction: column; gap: 10px; }
+
+/* Page size */
+.weights { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.weights button { width: 100%; justify-content: space-between; gap: 10px; text-align: left; font-size: 14px;
+  background: linear-gradient(to right, rgb(27 117 150 / .16) var(--share, 0%), transparent var(--share, 0%)); }
+.weights button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.weights button b { font-weight: 600; white-space: nowrap; }

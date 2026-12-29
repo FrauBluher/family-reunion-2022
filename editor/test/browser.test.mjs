@@ -192,6 +192,7 @@ async function shot(name) {
 
 const blocks = () => js(`return top.letterEditor.S.model.blocks.map((b) => b.type === 'row'
   ? { type: 'row', tiles: b.tiles.map((t) => ({ src: t.src, cls: t.cls, pos: t.pos })) } : { type: b.type, html: b.html });`);
+const weight = () => js(`const w = top.letterEditor.pageWeight(); return { ...w, shown: top.document.getElementById('weight').textContent, media: w.media.map((m) => [m.path, m.size]) };`);
 const state = () => js(`return top.document.getElementById('state').textContent;`);
 // The title of the sheet on top; sheets can stack.
 const sheetTitle = () => js(`const d = [...top.document.querySelectorAll('dialog[open]')].pop(); return d ? d.querySelector('h2').textContent : '';`);
@@ -268,6 +269,10 @@ async function run() {
   check((await js(`return document.getElementById('where').textContent;`)).includes('on this computer'), 'says it is saving into the folder');
   const start = await blocks();
   check(start.length === 5 && start[2].html === '', 'the empty 2026 letter has its five starting lines', JSON.stringify(start));
+  await until(async () => (await weight()).style > 0, 'the style sheet to be measured');
+  let heft = await weight();
+  const emptyShown = heft.shown;
+  check(heft.shown === `Page ${Math.max(1, Math.round(heft.total / 1e3))} KB` && heft.total === fs.statSync(path.join(site, '2026letter.html')).size + fs.statSync(path.join(site, 'letters.css')).size, 'the header shows what the empty page weighs: the page plus its style sheet', JSON.stringify(heft));
 
   // --- typing
   await frame('#canvas');
@@ -316,6 +321,10 @@ async function run() {
   now = await blocks();
   const row = now.find((b) => b.type === 'row');
   check(row && row.tiles.length === 1 && row.tiles[0].src === jpg, 'tapping it in the tray places it in a new row', JSON.stringify(now));
+
+  heft = await weight();
+  check(heft.media.length === 1 && heft.media[0][1] === size[3] && heft.total === heft.page + heft.style + size[3] && /^Page \d+ KB$/.test(heft.shown) && heft.shown !== emptyShown, 'placing a photo adds its size to the page weight at once', JSON.stringify(heft));
+  const withPhoto = heft.total;
 
   // --- reframe: drag the picture inside its frame
   await frame('#canvas');
@@ -367,6 +376,9 @@ async function run() {
   size = await pendingSize(jpg);
   check(size && size[0] === 600 && size[1] === 600 && size[3] < squareBytes, 'the photo is replaced by the smaller one', JSON.stringify(size));
 
+  heft = await weight();
+  check(heft.total < withPhoto && heft.media[0][1] === size[3], 'the page weight drops when the photo is made smaller', `${withPhoto} → ${heft.total}`);
+
   // --- video to GIF, and to a small looping video
   const playsMp4 = await js(`return document.createElement('video').canPlayType('video/mp4; codecs="avc1.42E01E"') !== '';`);
   const records = await jsAsync(`return (await import('/editor/js/media.js')).videoType();`);
@@ -375,6 +387,21 @@ async function run() {
   if (media.clips.webm) clips.push(await clipVideo(media.clips.webm, 'porch_webm', false));
   if (media.clips.mp4 && playsMp4) clips.push(await clipVideo(media.clips.mp4, 'porch_mp4', !!records));
   else console.log(`  note  phone-style MP4 video was not tried: ${media.clips.mp4 ? 'this browser cannot play H.264 here' : 'this ffmpeg cannot make one'}`);
+
+  // --- the page size sheet, before saving
+  heft = await weight();
+  await click(await css('#weight'));
+  await until(async () => (await sheetTitle()) === 'Page size', 'the page size sheet to open');
+  const listed = await js(`return [...document.querySelectorAll('dialog[open] .weights button')].map((b) => b.textContent);`);
+  check(listed.length === 1 + clips.length && (await statusLine()).startsWith(heft.shown.replace('Page ', '')), 'the page size sheet lists every picture and clip, largest first, with the total', `${await statusLine()} ${JSON.stringify(listed)}`);
+  await until(async () => /2025: [\d.]+ (KB|MB) with 0 pictures/.test(await js(`return document.querySelector('dialog[open]').textContent;`)), 'the earlier letters to be weighed for comparison');
+  check(true, 'it compares against the earlier letters');
+  await shot('page-size');
+  await click(await find('css selector', 'dialog[open] .weights button'));
+  await until(async () => ['Edit photo', 'Clip video'].includes(await sheetTitle()), 'the editor to open from the list', 30000);
+  check(true, 'tapping an entry opens it for editing');
+  await click(await button('//dialog[@open]', 'Cancel'));
+  await until(async () => (await sheetTitle()) === '', 'the editor to close');
 
   // --- save, and what lands in the folder
   const before = await blocks();
@@ -385,6 +412,8 @@ async function run() {
   check(page.includes('<meta name="robots" content="noindex, nofollow'), 'the saved page asks crawlers to stay away');
   const saved = fs.readFileSync(path.join(site, jpg));
   check(!saved.includes('Exif') && !saved.includes(SECRET), 'the saved photo carries no camera metadata or location');
+  const onDisk = Buffer.byteLength(page) + fs.statSync(path.join(site, 'letters.css')).size + [jpg, ...clips].reduce((n, f) => n + fs.statSync(path.join(site, f)).size, 0);
+  check(heft.total === onDisk && (await weight()).total === onDisk, 'the weight shown before saving is exactly what landed in the folder', `${heft.total} shown, ${onDisk} on disk`);
   const savedSize = probe(path.join(site, jpg));
   check(savedSize.width === 600 && savedSize.height === 600, 'the saved photo is the cropped, resized one', JSON.stringify(savedSize));
   for (const clip of clips) {

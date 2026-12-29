@@ -16,6 +16,9 @@ It is plain static files: GitHub Pages serves it next to the site, at `/editor/`
   small silent looping video, which is many times smaller. The video is MP4 where the browser can record
   it (Chrome, Safari) and WebM otherwise (Firefox); WebM does not play on iPhones older than iOS 17.4.
 - Sets which part of a photo shows in its frame ("Reframe").
+- The header shows what the letter weighs as it stands ("Page 2.4 MB"): the page, its style sheet and every
+  picture and clip placed in it. It changes as you work, before anything is saved. Tap it for the list,
+  largest first, and tap an entry to edit it; earlier letters are shown for comparison.
 - **Save** writes the page, its pictures and (when you tick it under ⋯) the home-page link as one commit
   to the repository. The site updates about a minute later.
 - Unsaved work is kept in the browser, so a reload or a lost connection does not lose it.
