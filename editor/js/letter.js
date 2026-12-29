@@ -46,13 +46,16 @@ function parseRow(el) {
     const img = child.querySelector('img, video');
     const a = child.querySelector('a');
     if (child.tagName !== 'DIV' || !img || child.children.length !== 1) return null;
-    const pos = /object-position\s*:\s*([^;]+)/i.exec(img.getAttribute('style') || '');
+    const look = img.getAttribute('style') || '';
+    const pos = /object-position\s*:\s*([^;]+)/i.exec(look);
+    const zoom = /transform\s*:\s*scale\(\s*([\d.]+)\s*\)/i.exec(look);
     tiles.push({
       id: uid(),
       cls: child.getAttribute('class') || 'col4',
       src: img.getAttribute('src') || '',
       href: a ? a.getAttribute('href') || '' : '',
       pos: pos ? pos[1].trim() : '',
+      zoom: zoom && parseFloat(zoom[1]) > 1 ? parseFloat(zoom[1]) : 1,
       alt: img.getAttribute('alt') || img.getAttribute('aria-label') || '',
     });
   }
@@ -87,8 +90,38 @@ export function parseLetter(html, Parser = globalThis.DOMParser) {
   return { title: title ? title.textContent : 'Sarah and Pavlo', blocks };
 }
 
+// An object-position value as two percentages, [across, down].
+export function parsePos(pos) {
+  const words = { left: 0, top: 0, center: 50, right: 100, bottom: 100 };
+  let parts = (pos || '').trim().split(/\s+/).filter(Boolean);
+  if (parts[0] === 'top' || parts[0] === 'bottom' || parts[1] === 'left' || parts[1] === 'right') parts = [parts[1], parts[0]];
+  const num = (v) => (v == null ? 50 : v in words ? words[v] : parseFloat(v));
+  const x = num(parts[0]), y = num(parts[1]);
+  return [Number.isFinite(x) ? x : 50, Number.isFinite(y) ? y : 50];
+}
+
+export const MAX_ZOOM = 4;
+
+// Which part of a picture shows in its frame. pos says where: letters.css makes a picture cover its
+// frame, so on its own pos moves the picture only along the side that overflows. zoom (above 1)
+// enlarges the picture about that same point and clips it back to the frame, so nothing around it
+// moves and every part of the picture can be reached.
+export function tileStyle(t) {
+  const zoom = t.zoom > 1 ? Math.min(MAX_ZOOM, Math.round(t.zoom * 100) / 100) : 1;
+  const parts = [];
+  if (t.pos) parts.push(`object-position: ${t.pos};`);
+  if (zoom > 1) {
+    const [x, y] = parsePos(t.pos);
+    const cut = (v) => `${+(v * (1 - 1 / zoom)).toFixed(2)}%`;
+    parts.push(`transform-origin: ${x}% ${y}%;`, `transform: scale(${zoom});`,
+      `clip-path: inset(${cut(y)} ${cut(100 - x)} ${cut(100 - y)} ${cut(x)});`);
+  }
+  return parts.join(' ');
+}
+
 export function tileHtml(t) {
-  const style = t.pos ? ` style="object-position: ${esc(t.pos)};"` : '';
+  const look = tileStyle(t);
+  const style = look ? ` style="${esc(look)}"` : '';
   if (isVideoPath(t.src)) {
     const label = t.alt ? ` aria-label="${esc(t.alt)}"` : '';
     return `        <div class="${esc(t.cls)}">\n            <video${style} src="${esc(t.src)}"${label} autoplay loop muted playsinline></video>\n        </div>`;

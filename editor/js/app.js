@@ -5,7 +5,7 @@ import config from '../config.js';
 import { h, sheet, toast, slug, fmtBytes, clamp, settings } from './util.js';
 import { idb } from './idb.js';
 import { GitHubStore, LocalStore, detectLocal } from './store.js';
-import { parseLetter, generateLetter, newLetter, setIndexLink, isListed, classFor, cleanInline, tidyInline, rowStyle, uid, isVideoPath } from './letter.js';
+import { parseLetter, generateLetter, newLetter, setIndexLink, isListed, classFor, cleanInline, tidyInline, rowStyle, uid, isVideoPath, parsePos, tileStyle, MAX_ZOOM } from './letter.js';
 import { bakeImage, editImage, editVideo, kindOf } from './media.js';
 import * as gphotos from './gphotos.js';
 
@@ -364,7 +364,7 @@ function renderBlock(b) {
       const img = d.createElement(video ? 'video' : 'img');
       if (video) { img.muted = true; img.loop = true; img.autoplay = true; img.playsInline = true; }
       else img.draggable = false;
-      if (t.pos) img.style.objectPosition = t.pos;
+      img.style.cssText = tileStyle(t);
       if (t.alt) img.setAttribute(video ? 'aria-label' : 'alt', t.alt);
       const fallback = S.store.fallbackUrl?.(t.src);
       if (fallback) img.addEventListener('error', () => { if (img.src !== fallback) img.src = fallback; }, { once: true });
@@ -435,15 +435,6 @@ function syncText(p) {
   if (html === b.html) return;
   b.html = html;
   changed(false);
-}
-
-function parsePos(pos) {
-  const words = { left: 0, top: 0, center: 50, right: 100, bottom: 100 };
-  let parts = (pos || '').trim().split(/\s+/).filter(Boolean);
-  if (parts[0] === 'top' || parts[0] === 'bottom' || parts[1] === 'left' || parts[1] === 'right') parts = [parts[1], parts[0]];
-  const num = (v) => (v == null ? 50 : v in words ? words[v] : parseFloat(v));
-  const x = num(parts[0]), y = num(parts[1]);
-  return [Number.isFinite(x) ? x : 50, Number.isFinite(y) ? y : 50];
 }
 
 function wireFrame() {
@@ -527,33 +518,87 @@ function wireFrame() {
     }
   });
 
-  // "Reframe": drag a selected picture inside its frame to choose which part shows.
+  // "Reframe": drag a selected picture inside its frame to choose which part shows. Two fingers
+  // or the mouse wheel zoom in, which gives the picture room to move the other way too.
   let drag = null;
-  d.addEventListener('pointerdown', (e) => {
-    const tileEl = e.target.closest('[data-tile]');
-    if (!S.repos || !tileEl || tileEl.dataset.tile !== S.sel.tile) return;
-    const img = tileEl.querySelector('img, video');
-    const mw = img.naturalWidth || img.videoWidth, mh = img.naturalHeight || img.videoHeight;
+  const touches = new Map();   // pointers down on the picture; two of them pinch
+  const centre = () => { const all = [...touches.values()]; return { x: all.reduce((n, p) => n + p.x, 0) / all.length, y: all.reduce((n, p) => n + p.y, 0) / all.length }; };
+  const spread = () => { const [a, b] = [...touches.values()]; return b ? Math.hypot(a.x - b.x, a.y - b.y) || 1 : 1; };
+  const reframing = (e) => {
+    const tileEl = e.target.closest?.('[data-tile]');
     const t = selTile();
-    if (!mw || !t) return;
-    e.preventDefault();
-    const box = img.getBoundingClientRect();
-    const scale = Math.max(box.width / mw, box.height / mh);
+    if (!S.repos || !t || !tileEl || tileEl.dataset.tile !== S.sel.tile) return null;
+    const img = tileEl.querySelector('img, video');
+    return (img.naturalWidth || img.videoWidth) ? { img, t } : null;
+  };
+  // Re-read where the picture is, so the next move is measured from here.
+  const grip = (img, t) => {
     const [x, y] = parsePos(t.pos);
-    drag = { img, t, x, y, sx: e.clientX, sy: e.clientY, ex: mw * scale - box.width, ey: mh * scale - box.height };
-    img.setPointerCapture(e.pointerId);
-    snapshot();
+    drag = { img, t, x, y, zoom: t.zoom || 1, at: centre(), spread: spread() };
+  };
+  d.addEventListener('pointerdown', (e) => {
+    const hit = reframing(e);
+    if (!hit) return;
+    e.preventDefault();
+    if (!touches.size) snapshot();
+    touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    hit.img.setPointerCapture(e.pointerId);
+    grip(hit.img, hit.t);
   });
   d.addEventListener('pointermove', (e) => {
-    if (!drag) return;
-    const x = drag.ex > 0.5 ? clamp(drag.x - ((e.clientX - drag.sx) / drag.ex) * 100, 0, 100) : drag.x;
-    const y = drag.ey > 0.5 ? clamp(drag.y - ((e.clientY - drag.sy) / drag.ey) * 100, 0, 100) : drag.y;
-    drag.t.pos = Math.round(x) === 50 && Math.round(y) === 50 ? '' : `${Math.round(x)}% ${Math.round(y)}%`;
-    drag.img.style.objectPosition = drag.t.pos || '';
+    if (!drag || !touches.has(e.pointerId)) return;
+    touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const { img, t } = drag;
+    if (touches.size > 1) t.zoom = clamp(Math.round(drag.zoom * (spread() / drag.spread) * 100) / 100, 1, MAX_ZOOM);
+    const [roomX, roomY] = reframeRoom(img, t.zoom || 1);
+    const at = centre();
+    const x = roomX > 0.5 ? clamp(drag.x - ((at.x - drag.at.x) / roomX) * 100, 0, 100) : drag.x;
+    const y = roomY > 0.5 ? clamp(drag.y - ((at.y - drag.at.y) / roomY) * 100, 0, 100) : drag.y;
+    t.pos = Math.round(x) === 50 && Math.round(y) === 50 ? '' : `${Math.round(x)}% ${Math.round(y)}%`;
+    img.style.cssText = tileStyle(t);
   });
-  const drop = () => { if (drag) { drag = null; changed(false); } };
+  const drop = (e) => {
+    if (!touches.delete(e.pointerId) || !drag) return;
+    if (touches.size) return grip(drag.img, drag.t);
+    drag = null;
+    changed(false);
+    renderBar();
+  };
   d.addEventListener('pointerup', drop);
   d.addEventListener('pointercancel', drop);
+  let wheeling = null;
+  d.addEventListener('wheel', (e) => {
+    const hit = reframing(e);
+    if (!hit) return;
+    e.preventDefault();
+    if (!wheeling) snapshot();
+    clearTimeout(wheeling);
+    wheeling = setTimeout(() => { wheeling = null; changed(false); renderBar(); }, 300);
+    hit.t.zoom = clamp(Math.round((hit.t.zoom || 1) * Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : 0.002)) * 100) / 100, 1, MAX_ZOOM);
+    hit.img.style.cssText = tileStyle(hit.t);
+  }, { passive: false });
+}
+
+// How far, in pixels, a picture can slide inside its frame at this zoom: [across, down].
+function reframeRoom(img, zoom) {
+  const mw = img.naturalWidth || img.videoWidth, mh = img.naturalHeight || img.videoHeight;
+  const w = img.offsetWidth, ht = img.offsetHeight;
+  const fit = Math.max(w / mw, ht / mh);
+  return [mw * fit * zoom - w, mh * fit * zoom - ht];
+}
+
+// The Reframe zoom buttons.
+function zoomTile(factor) {
+  const t = selTile();
+  const img = t && doc().querySelector(`[data-tile="${t.id}"] :is(img, video)`);
+  if (!img) return;
+  const zoom = clamp(Math.round((t.zoom || 1) * factor * 100) / 100, 1, MAX_ZOOM);
+  if (zoom === (t.zoom || 1)) return;
+  snapshot();
+  t.zoom = zoom;
+  img.style.cssText = tileStyle(t);
+  changed(false);
+  renderBar();
 }
 
 // ---------------------------------------------------------------- block and tile actions
@@ -610,7 +655,7 @@ function placeAsset(path) {
   else snapshot();
   const before = row.tiles.length;
   const at = S.sel.tile ? row.tiles.findIndex((t) => t.id === S.sel.tile) + 1 : before;
-  const tile = { id: uid(), cls: row.tiles.find((t) => t.cls !== 'col45')?.cls || classFor(before + 1), src: path, href: path, pos: '', alt: '' };
+  const tile = { id: uid(), cls: row.tiles.find((t) => t.cls !== 'col45')?.cls || classFor(before + 1), src: path, href: path, pos: '', zoom: 1, alt: '' };
   row.tiles.splice(at, 0, tile);
   refit(row, before);
   S.sel = { block: row.id, tile: tile.id };
@@ -779,7 +824,8 @@ function renderBar() {
   if (t) {
     items = [h('span.ctx', {}, 'Photo'),
       btn('Edit', () => editAsset(t.src), { primary: true, title: 'Crop, turn, resize or re-cut it' }),
-      btn('Reframe', () => { S.repos = !S.repos; mark(); if (S.repos) toast('Drag the photo to choose the part that shows'); }, { pressed: S.repos }),
+      btn('Reframe', () => { S.repos = !S.repos; mark(); if (S.repos) toast('Drag the photo to choose the part that shows. Zoom in to move it every way.'); }, { pressed: S.repos }),
+      ...(S.repos ? [btn('−', () => zoomTile(1 / 1.25), { title: 'Zoom out', disabled: !(t.zoom > 1) }), btn('+', () => zoomTile(1.25), { title: 'Zoom in', disabled: t.zoom >= MAX_ZOOM })] : []),
       btn('←', () => moveTile(-1), { title: 'Move left' }), btn('→', () => moveTile(1), { title: 'Move right' }),
       btn('Wide', () => { snapshot(); t.cls = t.cls === 'col45' ? (b.tiles.find((x) => x.cls !== 'col45')?.cls || 'col5') : 'col45'; changed(); }, { pressed: t.cls === 'col45' }),
       btn('Describe', () => { const alt = prompt('Describe this photo for people who cannot see it (optional):', t.alt || ''); if (alt !== null) { snapshot(); t.alt = alt.trim(); changed(); } }),

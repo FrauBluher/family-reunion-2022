@@ -191,7 +191,7 @@ async function shot(name) {
 }
 
 const blocks = () => js(`return top.letterEditor.S.model.blocks.map((b) => b.type === 'row'
-  ? { type: 'row', tiles: b.tiles.map((t) => ({ src: t.src, cls: t.cls, pos: t.pos })) } : { type: b.type, html: b.html });`);
+  ? { type: 'row', tiles: b.tiles.map((t) => ({ src: t.src, cls: t.cls, pos: t.pos, zoom: t.zoom })) } : { type: b.type, html: b.html });`);
 const weight = () => js(`const w = top.letterEditor.pageWeight(); return { ...w, shown: top.document.getElementById('weight').textContent, media: w.media.map((m) => [m.path, m.size]) };`);
 const state = () => js(`return top.document.getElementById('state').textContent;`);
 // The title of the sheet on top; sheets can stack.
@@ -343,6 +343,64 @@ async function run() {
   const pos = (await blocks()).find((b) => b.type === 'row').tiles[0].pos;
   check(/^50% \d+%$/.test(pos) && pos !== '50% 50%', 'dragging a photo in Reframe moves it inside its frame', JSON.stringify(pos));
   check((await js(`return location.href;`)) === url, 'the drag did not carry the browser off to the picture');
+
+  // --- zoom in Reframe: the picture then has room to move sideways as well
+  check(/^50% /.test(pos), 'a tall photo in a wide frame has no room to move sideways until it is zoomed', JSON.stringify(pos));
+  const pressUndo = async () => {
+    if (await js(`return getComputedStyle(document.getElementById('undo')).display !== 'none';`)) return click(await css('#undo'));
+    await click(await css('#more'));   // on a narrow phone Undo lives under More
+    await click(await find('xpath', '//dialog[@open]//button[span[normalize-space()="Undo"]]'));
+  };
+  const zoomButton = (title) => find('xpath', `//nav[@id="bar"]//button[@title=${JSON.stringify(title)}]`);
+  check(await js(`return arguments[0].disabled;`, { [ELEMENT]: await zoomButton('Zoom out') }), 'Zoom out is off while the photo is not zoomed');
+  await click(await zoomButton('Zoom in'));
+  await click(await zoomButton('Zoom in'));
+  await frame('#canvas');
+  const frameSize = await js(`const r = arguments[0].parentNode.closest('[data-tile]').getBoundingClientRect(); return [r.width, r.height];`, { [ELEMENT]: img });
+  await wd('POST', '/actions', { actions: [{ type: 'pointer', id: 'mouse', parameters: { pointerType: 'mouse' }, actions: [
+    { type: 'pointerMove', origin: { [ELEMENT]: img }, x: 0, y: 0 }, { type: 'pointerDown', button: 0 },
+    { type: 'pointerMove', origin: { [ELEMENT]: img }, x: -15, y: 0, duration: 120 }, { type: 'pointerMove', origin: { [ELEMENT]: img }, x: -30, y: 0, duration: 120 },
+    { type: 'pointerUp', button: 0 }] }] });
+  await wd('DELETE', '/actions');
+  const drawn = await js(`const i = arguments[0], r = i.getBoundingClientRect(), t = i.closest('[data-tile]').getBoundingClientRect(), c = getComputedStyle(i);
+    return { scale: r.width / i.offsetWidth, clip: c.clipPath, tile: [t.width, t.height], style: i.getAttribute('style') };`, { [ELEMENT]: img });
+  await frame(null);
+  const zoomed = (await blocks()).find((b) => b.type === 'row').tiles[0];
+  const [zx] = zoomed.pos.split(' ').map(parseFloat);
+  check(zoomed.zoom === 1.56 && zx > 50 && zx <= 100, 'after zooming in, dragging sideways moves the photo sideways', JSON.stringify(zoomed));
+  check(Math.abs(drawn.scale - 1.56) < 0.01 && /^inset\(/.test(drawn.clip) && drawn.tile[0] === frameSize[0] && drawn.tile[1] === frameSize[1],
+    'the zoomed photo is drawn larger and clipped to the same frame', JSON.stringify({ drawn, frameSize }));
+  const round = await jsAsync(`const m = await import(new URL('js/letter.js', top.location.href));
+    const model = top.letterEditor.S.model, html = m.generateLetter(model);
+    const back = m.parseLetter(html).blocks.find((b) => b.type === 'row').tiles[0];
+    return { has: html.includes('transform: scale(1.56); clip-path: inset('), look: m.tileStyle(model.blocks.find((b) => b.type === 'row').tiles[0]), pos: back.pos, zoom: back.zoom, same: m.generateLetter({ ...model, blocks: m.parseLetter(html).blocks }) === html };`);
+  check(round.has && round.pos === zoomed.pos && round.zoom === zoomed.zoom && round.same, 'the zoom is written into the page and read back the same', JSON.stringify(round));
+  await shot('reframe-zoom');
+  await click(await zoomButton('Zoom out'));
+  check((await blocks()).find((b) => b.type === 'row').tiles[0].zoom === 1.25, 'Zoom out steps back', '');
+  await pressUndo();
+  check((await blocks()).find((b) => b.type === 'row').tiles[0].zoom === 1.56, 'Undo puts the zoom back');
+  await frame('#canvas');   // Undo redraws the letter and drops the selection
+  const again = await css('[data-tile] img');
+  await click(again);
+  await frame(null);
+  await click(await button('//nav[@id="bar"]', 'Reframe'));
+  await frame('#canvas');
+  const finger = (id, from, to) => ({ type: 'pointer', id, parameters: { pointerType: 'touch' }, actions: [
+    { type: 'pointerMove', origin: { [ELEMENT]: again }, x: from, y: 0 }, { type: 'pointerDown', button: 0 },
+    { type: 'pointerMove', origin: { [ELEMENT]: again }, x: (from + to) / 2, y: 0, duration: 120 }, { type: 'pointerMove', origin: { [ELEMENT]: again }, x: to, y: 0, duration: 120 },
+    { type: 'pointerUp', button: 0 }] });
+  await wd('POST', '/actions', { actions: [finger('finger1', -10, -20), finger('finger2', 10, 20)] });
+  await wd('DELETE', '/actions');
+  await frame(null);
+  const pinched = (await blocks()).find((b) => b.type === 'row').tiles[0];
+  check(pinched.zoom > 2.8 && pinched.zoom < 3.4, 'spreading two fingers on the photo zooms it in', JSON.stringify(pinched));
+  // WebDriver aims at the middle of the whole enlarged picture, which a deep zoom puts outside the
+  // frame, so the steps below go back to the lighter zoom.
+  await pressUndo();
+  await frame('#canvas');
+  await click(await css('[data-tile] img'));
+  await frame(null);
 
   // --- edit a placed photo: crop, then again for size and quality
   await click(await button('//nav[@id="bar"]', 'Edit'));

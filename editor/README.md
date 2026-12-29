@@ -15,7 +15,9 @@ It is plain static files: GitHub Pages serves it next to the site, at `/editor/`
 - A clip is previewed before it is placed, with its file size. Choose GIF (with 32 to 255 colours) or a
   small silent looping video, which is many times smaller. The video is MP4 where the browser can record
   it (Chrome, Safari) and WebM otherwise (Firefox); WebM does not play on iPhones older than iOS 17.4.
-- Sets which part of a photo shows in its frame ("Reframe").
+- Sets which part of a photo shows in its frame ("Reframe"): drag the photo. A photo fills its frame, so at
+  first it only moves along the side that overflows. Zoom in (the − and + buttons, two fingers, or the
+  mouse wheel) and it moves every way. The file is not changed; the page records the position and zoom.
 - The header shows what the letter weighs as it stands ("Page 2.4 MB"): the page, its style sheet and every
   picture and clip placed in it. It changes as you work, before anything is saved. Tap it for the list,
   largest first, and tap an entry to edit it; earlier letters are shown for comparison.
