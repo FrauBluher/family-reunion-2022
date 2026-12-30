@@ -156,10 +156,12 @@ export class LocalStore {
     return entry ? this.send('PUT', url, JSON.stringify(entry), 'application/json') : this.send('DELETE', url);
   }
   putSource(year, source) {
-    return this.send('PUT', `/api/work/source?year=${year}&id=${source.id}&kind=${source.kind}&name=${encodeURIComponent(source.name)}`, source.blob, source.blob.type || 'application/octet-stream');
+    return this.send('PUT', `/api/work/source?year=${year}&id=${source.id}&kind=${source.kind}&taken=${source.taken || ''}&name=${encodeURIComponent(source.name)}`, source.blob, source.blob.type || 'application/octet-stream');
   }
   removeSource(year, id) { return this.send('DELETE', `/api/work/source?year=${year}&id=${id}`); }
   sourceUrl(year, id) { return `/api/work/source?year=${year}&id=${id}`; }
+  // The same video converted on the laptop into a form every browser can read.
+  proxyUrl(year, id) { return `/api/work/proxy?year=${year}&id=${id}`; }
   putPoster(year, id, blob, seconds = 0) { return this.send('PUT', `/api/work/poster?year=${year}&id=${id}&seconds=${Math.round(seconds * 10) / 10}`, blob, 'image/jpeg'); }
   posterUrl(year, id) { return `/api/work/poster?year=${year}&id=${id}`; }
 

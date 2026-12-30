@@ -14,6 +14,12 @@ It is plain static files: GitHub Pages serves it next to the site, at `/editor/`
   result at actual size, with its file size, before you use it.
 - A video waiting in "Photos and clips" shows a still from it and its length, so you can tell videos apart
   before clipping them. (The film icon stays if this browser cannot play the video.)
+- "Photos and clips" has two sections, photos and videos, each in the order the pictures were taken (from
+  the date in the file name or the one the camera wrote into the photo). What is already used stays in
+  the list with a mark ("✓ in letter", "✓ clipped"); a clipped video can be clipped again.
+- A phone video that the browser cannot show (HEVC or HDR plays as black in many browsers) is converted on
+  the laptop with ffmpeg the first time it is opened there, and the clip is cut from that copy. Without
+  the laptop, or without ffmpeg on it, the editor says so and refuses to save a black clip.
 - A clip can play slower or faster than the video it is cut from (¼ speed to 8× faster). The speed is
   part of the saved file; faster clips have fewer frames and are smaller.
 - A clip is previewed before it is placed, with its file size. Choose GIF (with 32 to 255 colours) or a

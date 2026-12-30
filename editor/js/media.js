@@ -154,6 +154,29 @@ export async function videoPoster(blob, width = 320) {
   }
 }
 
+// Can this browser really show the video's picture? Some play a phone's HEVC or HDR video as plain
+// black, or not at all. Looks at three moments; anything brighter than black means yes.
+export async function playable(media) {
+  let video;
+  try { video = await openVideo(media); } catch { return false; }
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 32;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    for (const part of [0.15, 0.5, 0.85]) {
+      await Promise.race([seek(video, (video.duration || 0) * part), new Promise((resolve) => setTimeout(resolve, 5000))]);
+      ctx.drawImage(video, 0, 0, 32, 32);
+      const px = ctx.getImageData(0, 0, 32, 32).data;
+      for (let i = 0; i < px.length; i += 4) if (px[i] > 24 || px[i + 1] > 24 || px[i + 2] > 24) return true;
+    }
+    return false;
+  } catch { return false; } finally {
+    if (typeof media !== 'string') URL.revokeObjectURL(video.src);
+    video.removeAttribute('src');
+    video.load();
+  }
+}
+
 // A tiny, blurred stand-in for a picture or a clip: a JPEG a few pixels across, as a data: address
 // short enough to sit in the page itself. The browser stretches it smooth until the real one arrives.
 export async function placeholder(blob, isVideo, size = 20) {
@@ -242,12 +265,16 @@ export async function bakeClip(video, params, onProgress = () => {}) {
   const sw = crop.w * video.videoWidth, sh = crop.h * video.videoHeight;
   video.pause();
   const frames = [];
+  let lit = false;
   for (let i = 0; i < count; i++) {
     await seek(video, Math.min(params.start + (i * speed) / fps, video.duration - 0.001));
     ctx.drawImage(video, sx, sy, sw, sh, 0, 0, width, height);
     frames.push(ctx.getImageData(0, 0, width, height).data);
+    const px = frames[i];
+    for (let k = 0; !lit && k < px.length; k += 4 * 97) lit = px[k] > 24 || px[k + 1] > 24 || px[k + 2] > 24;
     onProgress(`Reading frame ${i + 1} of ${count}`, (i + 1) / count / 2);
   }
+  if (!lit) throw new Error('Every frame came out black: this browser cannot read the picture of this video. Cut the clip on the phone that took it.');
   if (params.format === 'video') {
     const type = videoType();
     if (!type) throw new Error('This browser cannot save clips as video. Choose GIF instead.');

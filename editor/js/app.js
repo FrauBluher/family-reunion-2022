@@ -6,7 +6,7 @@ import { h, sheet, toast, slug, fmtBytes, clamp, settings } from './util.js';
 import { idb } from './idb.js';
 import { GitHubStore, LocalStore, detectLocal } from './store.js';
 import { parseLetter, generateLetter, newLetter, setIndexLink, isListed, classFor, cleanInline, tidyInline, rowStyle, uid, isVideoPath, parsePos, tileStyle, MAX_ZOOM, blockKey, baseOf, mergeBlocks } from './letter.js';
-import { bakeImage, editImage, editVideo, kindOf, videoPoster, placeholder } from './media.js';
+import { bakeImage, editImage, editVideo, kindOf, videoPoster, placeholder, playable } from './media.js';
 import * as gphotos from './gphotos.js';
 
 const $ = (id) => document.getElementById(id);
@@ -313,7 +313,7 @@ function pageWeight() {
   }
   media.sort((a, b) => b.size - a.size);
   const pictures = media.reduce((n, m) => n + m.size, 0);
-  const tray = trayItems().filter((i) => i.path && S.pending.has(i.path)).reduce((n, i) => n + S.pending.get(i.path).size, 0);
+  const tray = trayItems().filter((i) => i.path && !i.used && S.pending.has(i.path)).reduce((n, i) => n + S.pending.get(i.path).size, 0);
   return { page, style: styleBytes, media, pictures, unknown, tray, total: page + styleBytes + pictures };
 }
 
@@ -361,7 +361,7 @@ function openWeight() {
 }
 
 function status(text) {
-  const tray = trayItems().length;
+  const tray = trayItems().filter((i) => !i.used).length;
   $('media').textContent = tray ? `Photos (${tray})` : 'Photos';
   const waiting = shared() ? Boolean(sync.error) || unsent() : S.dirty;
   $('state').textContent = text || (shared() ? sharedState() : S.dirty ? 'Unsaved changes' : S.path ? 'Saved' : '');
@@ -805,7 +805,8 @@ async function blobFor(path) {
 async function editAsset(path) {
   const meta = S.meta[path];
   const source = meta && S.sources.get(meta.sourceId);
-  const original = source ? await sourceMedia(source).catch(() => null) : null;
+  let original = null;
+  try { original = source ? await videoFor(source) : null; } catch (err) { if (source.kind === 'video') return toast(err.message, 'error'); }
   const isClip = /\.(gif|webm|mp4)$/i.test(path);
   const ext = path.split('.').pop().toLowerCase();
   const name = path.split('/').pop().replace(/\.[^.]+$/, '');
@@ -879,10 +880,27 @@ async function sourceMedia(source) {
   return res.blob();
 }
 
+// The same, in a form this browser can really show. A phone's HEVC or HDR video plays as black in many
+// browsers; the laptop then converts it (once, with ffmpeg) and that copy is used instead.
+async function videoFor(source, quietly = false) {
+  const media = await sourceMedia(source);
+  if (source.kind !== 'video') return media;
+  source.readable ??= await playable(media);
+  if (source.readable) return media;
+  const cannot = 'This browser cannot read the picture of this video';
+  if (!shared()) throw new Error(`${cannot}. Cut the clip in the browser of the phone that took it.`);
+  if (!source.sent) throw new Error(`${cannot}. The laptop can convert it once it has arrived there: try again when the header says Saved.`);
+  if (!quietly) toast('This browser cannot read this video as it is. The laptop is converting it; a long video takes a minute.');
+  const url = S.store.proxyUrl(S.year, source.id);
+  const res = await fetch(url, { method: 'HEAD', cache: 'no-store' });
+  if (!res.ok) throw new Error(`${cannot}, and the laptop could not convert it (it needs ffmpeg: editor/setup.sh --test installs it).`);
+  return url;
+}
+
 async function clipSource(source) {
   let out;
   try {
-    out = await editVideo({ blob: await sourceMedia(source), name: slug(source.name), params: {} });
+    out = await editVideo({ blob: await videoFor(source), name: slug(source.name), params: {} });
   } catch (err) { return toast(err.message, 'error'); }
   if (!out) return null;
   const path = freePath(out.name, out.ext);
@@ -920,7 +938,7 @@ async function importFiles(files, place) {
   let n = 0;
   for (const file of files) {
     status(`Preparing ${++n} of ${files.length}…`);
-    const source = { id: uid(), kind: kindOf(file, file.name), name: file.name || 'photo', blob: file };
+    const source = { id: uid(), kind: kindOf(file, file.name), name: file.name || 'photo', blob: file, taken: file.lastModified || null };
     try {
       if (source.kind === 'image') {
         const out = await bakeImage(file);
@@ -949,7 +967,7 @@ let posterQueue = Promise.resolve();
 function posterFor(source) {
   // Someone else's video: the still they made is on the laptop, and the video need not be fetched for it.
   if (!source.blob && source.hasPoster) source.poster ??= Promise.resolve({ url: S.store.posterUrl(S.year, source.id), duration: source.seconds || 0 });
-  source.poster ??= (posterQueue = posterQueue.then(async () => videoPoster(await sourceMedia(source))).then(
+  source.poster ??= (posterQueue = posterQueue.then(async () => videoPoster(await videoFor(source, true))).then(
     ({ blob, duration }) => ({ url: URL.createObjectURL(blob), duration, blob }),
     () => null));
   return source.poster;
@@ -959,11 +977,15 @@ const fmtLength = (seconds) => { const s = Math.round(seconds); return `${Math.f
 function trayItems() {
   const used = usedPaths();
   const made = new Set(Object.entries(S.meta).filter(([p]) => S.pending.has(p) || (S.published.has(p) && !S.deletes.has(p))).map(([, m]) => m.sourceId));
-  const items = [...S.sources.values()].filter((s) => s.kind === 'video' && !made.has(s.id)).map((source) => ({ source }));
+  // Everything that can go in the letter, oldest first by when it was taken. What is already used
+  // stays in the list, marked: a video that has been clipped can be clipped again.
+  const taken = (path) => S.sources.get(S.meta[path]?.sourceId)?.taken ?? null;
+  const items = [...S.sources.values()].filter((s) => s.kind === 'video').map((source) => ({ source, video: true, used: made.has(source.id), taken: source.taken ?? null, name: source.name }));
   for (const path of new Set([...S.pending.keys(), ...S.published.keys()])) {
-    if (!used.has(path) && !S.deletes.has(path) && /\.(jpe?g|png|gif|webp|webm|mp4)$/i.test(path)) items.push({ path });
+    if (S.deletes.has(path) || !/\.(jpe?g|png|gif|webp|webm|mp4)$/i.test(path)) continue;
+    items.push({ path, video: /\.(gif|webm|mp4)$/i.test(path), used: used.has(path), taken: taken(path), name: path.split('/').pop() });
   }
-  return items;
+  return items.sort((a, b) => (a.taken ?? Infinity) - (b.taken ?? Infinity) || Boolean(a.path) - Boolean(b.path) || a.name.localeCompare(b.name));
 }
 
 // ---------------------------------------------------------------- the action bar
@@ -1031,23 +1053,26 @@ function addLink() {
 function openTray() {
   const picker = h('input', { type: 'file', accept: 'image/*,video/*', multiple: true, hidden: true });
   const opened = sheet('Photos and clips', (close) => {
-    const grid = h('div.tray');
+    const grid = h('div.trays');
     const where = h('p.hint');
+    const day = (taken) => (taken ? new Date(taken).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : '');
     const draw = () => {
       const row = selBlock()?.type === 'row';
       where.textContent = row ? 'Tap a photo to add it to the selected row.' : 'Tap a photo to add it in a new row.';
       const items = trayItems();
-      grid.replaceChildren(...items.map((item) => {
+      const tile = (item) => {
+        const mark = item.used ? h('span.used', { title: item.source ? 'A clip has been cut from this video' : 'Already in the letter' }, item.source ? '✓ clipped' : '✓ in letter') : null;
         if (item.source) {
           // A still from the video once it is ready; the film icon stays if this browser cannot play it.
           const still = h('span.still', {}, '🎞');
           posterFor(item.source).then((poster) => {
             if (poster) still.replaceChildren(h('img', { alt: '', src: poster.url }), h('b', {}, `▶ ${fmtLength(poster.duration)}`));
           });
-          return h('div.tray-item.video', {},
+          return h(`div.tray-item.video${item.used ? '.used' : ''}`, {},
             h('button.thumb', { type: 'button', title: item.source.name, onclick: async () => { const path = await clipSource(item.source); if (path) { placeAsset(path); draw(); } } },
-              still, h('small', {}, item.source.name), h('em', {}, 'Tap to clip')),
-            h('button.mini.del', { type: 'button', 'aria-label': `Delete ${item.source.name}`, onclick: () => { deleteSource(item.source); draw(); } }, '✕'));
+              still, h('small', {}, [day(item.taken), item.source.name].filter(Boolean).join(' · ')), h('em', {}, item.used ? 'Tap to clip again' : 'Tap to clip')),
+            mark,
+            item.used ? null : h('button.mini.del', { type: 'button', 'aria-label': `Delete ${item.source.name}`, onclick: () => { deleteSource(item.source); draw(); } }, '✕'));
         }
         const name = item.path.split('/').pop();
         const img = isVideoPath(item.path) ? h('video', { muted: true, loop: true, autoplay: true, playsInline: true, 'aria-label': name }) : h('img', { alt: name, loading: 'lazy' });
@@ -1056,12 +1081,17 @@ function openTray() {
         if (fallback) img.addEventListener('error', () => { if (img.src !== fallback) img.src = fallback; }, { once: true });
         img.src = urlFor(item.path);
         const size = waiting ? waiting.size : shared() ? S.published.get(item.path) : 0;
-        return h('div.tray-item', {},
-          h('button.thumb', { type: 'button', title: name, onclick: () => { placeAsset(item.path); draw(); } }, img, h('small', {}, size ? `${name} · ${fmtBytes(size)}` : name)),
+        return h(`div.tray-item${item.used ? '.used' : ''}`, {},
+          h('button.thumb', { type: 'button', title: name, onclick: () => { placeAsset(item.path); draw(); } }, img, h('small', {}, [day(item.taken), name, size ? fmtBytes(size) : ''].filter(Boolean).join(' · '))),
+          mark,
           h('button.mini.edit', { type: 'button', 'aria-label': `Edit ${name}`, onclick: async () => { await editAsset(item.path); draw(); } }, '✎'),
-          h('button.mini.del', { type: 'button', 'aria-label': `Delete ${name}`, onclick: () => { if (!S.published.has(item.path) || confirm(`Delete ${name} from the site?`)) { deleteAsset(item.path); draw(); } } }, '✕'));
-      }));
-      if (!items.length) grid.append(h('p.empty', {}, 'Nothing waiting. Add photos or videos, crop them here, then tap to place them in the letter.'));
+          item.used ? null : h('button.mini.del', { type: 'button', 'aria-label': `Delete ${name}`, onclick: () => { if (!S.published.has(item.path) || confirm(`Delete ${name} from the site?`)) { deleteAsset(item.path); draw(); } } }, '✕'));
+      };
+      // Two sections, each oldest first: photos, then videos with the clips cut from them.
+      const photos = items.filter((i) => !i.video), videos = items.filter((i) => i.video);
+      const section = (title, list) => (list.length ? [h('h3', {}, `${title} (${list.length})`), h('div.tray', {}, ...list.map(tile))] : []);
+      grid.replaceChildren(...section('Photos', photos), ...section('Videos and clips', videos));
+      if (!items.length) grid.append(h('p.empty', {}, 'Nothing here yet. Add photos or videos, crop them here, then tap to place them in the letter.'));
     };
     picker.addEventListener('change', async () => {
       const files = [...picker.files];
@@ -1468,7 +1498,8 @@ async function sendSources() {
       const next = [...S.sources.values()].find((x) => x.blob && !x.sent && !x.failed);
       if (!next) break;
       try {
-        await S.store.putSource(year, next);
+        const kept = await S.store.putSource(year, next);
+        if (kept.source && kept.source.taken !== undefined) next.taken = kept.source.taken;   // the laptop reads the real date
         next.sent = true;
         idb.del(`src:${next.id}`);
         if (next.kind === 'video') {

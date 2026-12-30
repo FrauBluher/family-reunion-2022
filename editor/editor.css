@@ -181,3 +181,10 @@ pre.commands { margin: 0; padding: 10px 12px; background: var(--wash); border: 1
   background: linear-gradient(to right, rgb(27 117 150 / .16) var(--share, 0%), transparent var(--share, 0%)); }
 .weights button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .weights button b { font-weight: 600; white-space: nowrap; }
+
+/* The picker's two sections, and the mark on what is already used. */
+.trays h3 { margin: 10px 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--soft); }
+.trays h3:first-child { margin-top: 0; }
+.tray-item .used { position: absolute; left: 8px; top: 44px; padding: 1px 7px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 600; pointer-events: none; }
+.tray-item.video .used { top: 8px; }
+.tray-item.used .thumb img, .tray-item.used .thumb video { opacity: .55; }

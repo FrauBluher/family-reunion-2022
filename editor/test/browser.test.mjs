@@ -113,7 +113,10 @@ function makeMedia() {
     const file = path.join(work, `porch_${ext}.${ext}`);
     try { ffmpeg(...source, ...codec, file); clips[ext] = file; } catch { /* this ffmpeg lacks that encoder */ }
   }
-  return { photo, clips };
+  // A phone-style video many browsers cannot show: HEVC, 10 bit.
+  let hevc = path.join(work, '20260704_120000.mp4');
+  try { ffmpeg(...source, '-t', '1', '-c:v', 'libx265', '-x265-params', 'log-level=error', '-pix_fmt', 'yuv420p10le', '-tag:v', 'hvc1', hevc); } catch { hevc = null; }
+  return { photo, clips, hevc };
 }
 
 // ---------------------------------------------------------------- servers
@@ -319,7 +322,7 @@ async function together(url, jpg) {
   // A photo placed in one window shows up in the other, and so does its being taken out of the tray.
   await click(await css('#media'));
   await until(async () => (await sheetTitle()) === 'Photos and clips', 'the photo tray to open');
-  await click(await css('dialog[open] .tray-item button.thumb'));
+  await click(await css('dialog[open] .tray-item:not(.used):not(.video) button.thumb'));
   await click(await button('//dialog[@open]', 'Done'));
   await settled('the placed photo to be saved');
   await use(second);
@@ -336,7 +339,7 @@ async function together(url, jpg) {
   await settled('the new photo to reach the folder');
   check(fs.existsSync(path.join(site, '2026pics/from_second.jpg')), 'a photo added in one window is in the folder without pressing anything');
   await use(first);
-  await until(() => js(`return document.querySelectorAll('dialog[open] .tray-item').length === arguments[0] + 1 && [...document.querySelectorAll('dialog[open] .tray-item small')].some((x) => x.textContent.startsWith('from_second.jpg'));`, had), 'the new photo to appear in the first window’s open tray');
+  await until(() => js(`return document.querySelectorAll('dialog[open] .tray-item').length === arguments[0] + 1 && [...document.querySelectorAll('dialog[open] .tray-item small')].some((x) => x.textContent.includes('from_second.jpg'));`, had), 'the new photo to appear in the first window’s open tray');
   check(true, 'it appears in the other window’s open tray by itself');
   await until(() => js(`const E = top.letterEditor, m = E.S.meta['2026pics/from_second.jpg']; return !!m && E.S.sources.has(m.sourceId);`), 'the original of that photo to be known to the first window', 30000);
   check(true, 'its original is kept on the laptop, so the other window can crop it again from the full picture');
@@ -565,12 +568,14 @@ async function run() {
     await until(async () => (await sheetTitle()) === 'Clip video', 'the clip editor to open', 30000);
     await click(await button('(//dialog[@open])[last()]', 'Cancel'));
     await until(async () => (await sheetTitle()) === 'Photos and clips', 'the tray to come back');
-    const still = await until(() => js(`const i = document.querySelector('dialog[open] .tray-item.video .still img');
+    const still = await until(() => js(`const i = document.querySelector('dialog[open] .tray-item.video:not(.used) .still img');
       return i && i.naturalWidth > 0 && { size: [i.naturalWidth, i.naturalHeight], shown: i.getBoundingClientRect().width, badge: i.parentNode.querySelector('b').textContent, name: i.closest('.thumb').querySelector('small').textContent };`), 'the still of the waiting video', 30000);
     check(still.size[0] === 320 && still.size[1] === 240 && still.shown > 60 && still.badge === '▶ 0:02', 'a video waiting in the tray shows a still from it and its length', JSON.stringify(still));
     await shot('tray-video');
-    await click(await css('dialog[open] .tray-item.video .mini.del'));
-    check(await js(`return !document.querySelector('dialog[open] .tray-item.video');`) && await pictures() === waitingBefore, 'deleting the waiting video takes it out and leaves the letter alone');
+    const usedMarks = await js(`return [...document.querySelectorAll('dialog[open] .tray-item.video.used')].map((x) => x.querySelector('.used').textContent + ' / ' + x.querySelector('em').textContent);`);
+    check(usedMarks.length === clips.length && usedMarks.every((m) => m === '✓ clipped / Tap to clip again'), 'a video that has been clipped stays in the picker, marked, and can be clipped again', JSON.stringify(usedMarks));
+    await click(await css('dialog[open] .tray-item.video:not(.used) .mini.del'));
+    check(await js(`return !document.querySelector('dialog[open] .tray-item.video:not(.used)');`) && await pictures() === waitingBefore, 'deleting the waiting video takes it out and leaves the letter alone');
     await click(await button('//dialog[@open]', 'Done'));
   }
 
@@ -660,6 +665,50 @@ async function run() {
   check((await blocks()).find((b) => b.type === 'row').tiles.length === clips.length, 'the change is still there after a reload');
 
   await together(url, jpg);
+
+  // --- the picker: two sections, each in the order the pictures were taken, used ones marked
+  await jsAsync(`const E = top.letterEditor, blob = await E.blobFor(arguments[0]);
+    await E.importFiles([new File([blob], '20260301_101010.jpg', { type: 'image/jpeg' }), new File([blob], 'IMG_20250101_090000.jpg', { type: 'image/jpeg' })], false);`, jpg);
+  await settled('the dated photos to reach the folder');
+  await until(() => js(`return [...top.letterEditor.S.sources.values()].filter((x) => /2025|2026030/.test(x.name)).every((x) => x.sent);`), 'their originals to reach the laptop', 30000);
+  await click(await css('#media'));
+  await until(async () => (await sheetTitle()) === 'Photos and clips', 'the photo tray to open');
+  const picker = await js(`const d = document.querySelector('dialog[open]');
+    return { heads: [...d.querySelectorAll('.trays h3')].map((x) => x.textContent.replace(/ \\(.*/, '')), photos: [...d.querySelectorAll('.trays .tray')[0].querySelectorAll('small')].map((x) => x.textContent),
+      marked: [...d.querySelectorAll('.tray-item.used:not(.video) .used')].map((x) => x.textContent) };`);
+  const order = ['20250101', '20260301'].map((n) => picker.photos.findIndex((t) => t.includes(n)));
+  check(same(picker.heads, ['Photos', 'Videos and clips']) && order[0] >= 0 && order[0] < order[1] && /^\d|^[A-Za-z]{3} \d/.test(picker.photos[order[0]]),
+    'the picker has a photo section and a video section, each ordered by when the pictures were taken', JSON.stringify(picker));
+  check(picker.marked.length > 0 && picker.marked.every((m) => m === '✓ in letter'), 'photos already in the letter stay in the picker, marked', JSON.stringify(picker.marked));
+  await shot('picker');
+  await click(await button('//dialog[@open]', 'Done'));
+
+  // --- a phone video this browser cannot show is converted on the laptop, so the clip is not black
+  if (media.hevc) {
+    await click(await css('#media'));
+    await until(async () => (await sheetTitle()) === 'Photos and clips', 'the photo tray to open');
+    await type(await css('dialog[open] input[type=file]'), media.hevc);
+    await until(() => js(`return [...top.letterEditor.S.sources.values()].some((x) => x.name === '20260704_120000.mp4' && x.sent);`), 'the phone video to reach the laptop', 30000);
+    if ((await sheetTitle()) !== 'Clip video') {
+      const tile = await find('xpath', '//dialog[@open]//div[contains(@class,"tray-item") and contains(@class,"video") and not(contains(@class,"used"))]//button[contains(@class,"thumb")][.//small[contains(.,"20260704_120000")]]');
+      await click(tile);
+    }
+    await until(async () => (await sheetTitle()) === 'Clip video', 'the clip editor to open on the phone video', 90000);
+    const how = await js(`const x = [...top.letterEditor.S.sources.values()].find((x) => x.name === '20260704_120000.mp4'); return x.readable ? 'read directly' : 'converted on the laptop';`);
+    console.log(`  note  this browser's way with a 10 bit HEVC phone video: ${how}`);
+    const w = await css('dialog[open] input[type=number]');
+    await wd('POST', `/element/${w}/clear`, {});
+    await type(w, '160');
+    await click(await button('//dialog[@open]', 'Preview'));
+    await until(async () => / · 160 × 120 · \d+ frames · /.test(await statusLine()), 'the phone video clip preview', 150000);
+    await click(await button('//dialog[@open]', 'Use clip'));
+    await until(async () => (await sheetTitle()) === 'Photos and clips', 'the clip to be placed');
+    await click(await button('//dialog[@open]', 'Done'));
+    await settled('the phone video clip to be saved');
+    const made = path.join(site, '2026pics/20260704_120000.gif');
+    const bright = fs.existsSync(made) ? Number(execFileSync('ffprobe', ['-v', 'error', '-f', 'lavfi', '-i', `movie=${made},signalstats`, '-show_entries', 'frame_tags=lavfi.signalstats.YMAX', '-of', 'csv=p=0', '-read_intervals', '%+#1']).toString().trim().split('\n')[0]) : -1;
+    check(bright > 60, 'a clip cut from a 10 bit HEVC phone video shows the picture, not black', `brightest point ${bright}`);
+  }
 
   // --- the laptop goes away and comes back: nothing typed meanwhile is lost
   editor.kill();

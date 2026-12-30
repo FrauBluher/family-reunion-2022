@@ -105,12 +105,63 @@ async function sendFile(req, res, full, stat, headers) {
   await pipeline(createReadStream(full, { start, end }), res).catch(() => {});   // the reader went away
 }
 
+// When a photo or video was taken, in milliseconds, or null. From the file name when it carries the
+// date (20260125_142034.mp4), else from the date a camera writes inside a photo.
+async function takenOf(name, file) {
+  const at = (y, mo, d, h, mi, s) => { const t = new Date(+y, mo - 1, +d, +h, +mi, +s).getTime(); return Number.isFinite(t) && +y > 1990 && +y < 2100 && mo >= 1 && mo <= 12 ? t : null; };
+  const named = /(?:^|\D)(20\d\d)(\d\d)(\d\d)[_-]?(\d\d)(\d\d)(\d\d)(?:\D|$)/.exec(name);
+  if (named && at(...named.slice(1))) return at(...named.slice(1));
+  try {
+    const handle = await fs.open(file);
+    const head = Buffer.alloc(1 << 20);
+    const { bytesRead } = await handle.read(head, 0, head.length, 0);
+    await handle.close();
+    const inside = /((?:19|20)\d\d):(\d\d):(\d\d) (\d\d):(\d\d):(\d\d)/.exec(head.toString('latin1', 0, bytesRead));
+    if (inside) return at(...inside.slice(1));
+  } catch { /* no file to look in */ }
+  return null;
+}
+
+const proxies = new Map();   // conversions under way, so two people asking share one
+const run = (cmd, args) => new Promise((resolve, reject) => execFile(cmd, args, { maxBuffer: 1 << 24 }, (err, out) => (err ? reject(new Error(err.code === 'ENOENT' ? `${cmd} is not installed (editor/setup.sh --test installs it)` : String(err.message).split('\n').slice(-3).join(' '))) : resolve(out))));
+async function makeProxy(from, to) {
+  const transfer = await run('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=color_transfer', '-of', 'csv=p=0', from]).catch(() => '');
+  const size = "scale='min(1280,iw)':-2";
+  const plain = `${size},format=yuv420p`;
+  // HDR (HLG or PQ) has to be brought down to ordinary colours, or it comes out grey and flat.
+  const hdr = `zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,${plain}`;
+  const encode = (filter) => run('ffmpeg', ['-v', 'error', '-y', '-i', from, '-vf', filter, '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-movflags', '+faststart', '-f', 'mp4', `${to}.new`]);
+  if (/arib-std-b67|smpte2084/.test(transfer)) await encode(hdr).catch(() => encode(plain)); else await encode(plain);
+  await fs.rename(`${to}.new`, to);
+}
+
 // Originals: kept beside the site, not in it. /api/work/…?year=2026
 async function workApi(req, res, url, name) {
   const year = url.searchParams.get('year') || '', by = url.searchParams.get('by') || '';
   if (!YEAR.test(year)) return send(res, 400, 'Which year?');
   const w = await work(year);
-  if (name === 'work') return json(res, 200, { meta: w.data.meta, sources: Object.values(w.data.sources) });
+  if (name === 'work') {
+    // Originals kept before capture dates were recorded get theirs worked out now, once.
+    const undated = Object.values(w.data.sources).filter((x) => x.taken === undefined);
+    if (undated.length) {
+      const dates = new Map();
+      for (const x of undated) dates.set(x.id, await takenOf(x.name, path.join(workDir, year, `${x.id}.original`)));
+      await changeWork(year, (data) => { for (const [id, taken] of dates) if (data.sources[id]) data.sources[id].taken = taken; });
+    }
+    return json(res, 200, { meta: w.data.meta, sources: Object.values(w.data.sources) });
+  }
+
+  // A copy of a video that any browser can read (H.264, ordinary colours), made here with ffmpeg the
+  // first time it is asked for. Phone videos are often HEVC in HDR, which many browsers show as black.
+  if (name === 'work/proxy') {
+    const id = url.searchParams.get('id') || '';
+    if (!ID.test(id) || !w.data.sources[id]) return send(res, 404, 'Not found');
+    const from = path.join(workDir, year, `${id}.original`), to = path.join(workDir, year, `${id}.proxy.mp4`);
+    try {
+      await fs.stat(to).catch(() => { proxies.set(to, proxies.get(to) || makeProxy(from, to).finally(() => proxies.delete(to))); return proxies.get(to); });
+      return await sendFile(req, res, to, await fs.stat(to), { 'Content-Type': 'video/mp4' });
+    } catch (err) { return send(res, 501, `The laptop could not convert this video: ${err.message}`); }
+  }
 
   if (name === 'work/meta') {
     const rel = url.searchParams.get('path') || '';
@@ -143,12 +194,17 @@ async function workApi(req, res, url, name) {
       data.sources[id] = { ...data.sources[id], id, size, kind: url.searchParams.get('kind') === 'video' ? 'video' : 'image',
         name: (url.searchParams.get('name') || 'original').slice(0, 200), type: (req.headers['content-type'] || '').slice(0, 80) };
     });
+    if (name === 'work/source') {
+      const taken = (await takenOf(w.data.sources[id].name, file)) ?? (Number(url.searchParams.get('taken')) || null);
+      await changeWork(year, (data) => { data.sources[id].taken = taken; });
+    }
     if (w.data.sources[id]) tell({ type: 'source', year, source: w.data.sources[id], by });
-    return json(res, 200, {});
+    return json(res, 200, { source: w.data.sources[id] || null });
   }
   if (req.method === 'DELETE') {
     await fs.rm(file, { force: true });
     await fs.rm(path.join(workDir, year, `${id}.poster.jpg`), { force: true });
+    await fs.rm(path.join(workDir, year, `${id}.proxy.mp4`), { force: true });
     await changeWork(year, (data) => { delete data.sources[id]; });
     tell({ type: 'source', year, id, gone: true, by });
     return json(res, 200, {});
