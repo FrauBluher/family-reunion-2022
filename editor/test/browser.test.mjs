@@ -236,6 +236,13 @@ async function clipVideo(file, name, asVideo) {
     const full = await preview();
     check(/^GIF · 160 × 120 · 30 frames · [\d.]+ KB$/.test(full) && !(await js(`return document.querySelector('dialog[open] .clip-result').textContent.includes('null');`)), `a ${kind} video previews as a GIF with its size`, full);
     await click(await button('//dialog[@open]', 'Adjust'));
+    await choose('speed', '2');
+    const plan = await statusLine();
+    check(/^2\.0 seconds of video · plays 1\.0 seconds · 15 frames · /.test(plan), 'choosing 2× faster halves how long the clip plays', plan);
+    const fast = await preview();
+    check(/ · 15 frames · /.test(fast) && kilobytes(fast) < kilobytes(full), 'the faster clip has half the frames and is smaller', `${full}  →  ${fast}`);
+    await click(await button('//dialog[@open]', 'Adjust'));
+    await choose('speed', '1');
     await choose('colors', '32');
     const few = await preview();
     check(kilobytes(few) < kilobytes(full), 'fewer colours make a smaller GIF, shown before it is used', `${full}  →  ${few}`);
@@ -431,7 +438,7 @@ async function run() {
   check(kilobytes(line) * 1000 < squareBytes, 'a smaller size and lower quality show a smaller file before anything is saved', `${line} (was ${squareBytes} bytes)`);
   await click(await button('//dialog[@open]', 'Use photo'));
   await until(async () => (await sheetTitle()) === '', 'the resize to finish');
-  size = await pendingSize(jpg);
+  size = await until(async () => { const now = await pendingSize(jpg); return now && now[0] !== 1000 && now; }, 'the resized photo to replace the earlier one').catch(() => pendingSize(jpg));
   check(size && size[0] === 600 && size[1] === 600 && size[3] < squareBytes, 'the photo is replaced by the smaller one', JSON.stringify(size));
 
   heft = await weight();
@@ -445,6 +452,25 @@ async function run() {
   if (media.clips.webm) clips.push(await clipVideo(media.clips.webm, 'porch_webm', false));
   if (media.clips.mp4 && playsMp4) clips.push(await clipVideo(media.clips.mp4, 'porch_mp4', !!records));
   else console.log(`  note  phone-style MP4 video was not tried: ${media.clips.mp4 ? 'this browser cannot play H.264 here' : 'this ffmpeg cannot make one'}`);
+
+  // --- a video waiting in the tray shows a still from it, not just its name
+  const firstClip = media.clips.webm || (playsMp4 && media.clips.mp4);
+  if (firstClip) {
+    const waitingBefore = await js(`return top.letterEditor.S.pending.size;`);
+    await click(await css('#media'));
+    await until(async () => (await sheetTitle()) === 'Photos and clips', 'the photo tray to open');
+    await type(await css('dialog[open] input[type=file]'), firstClip);
+    await until(async () => (await sheetTitle()) === 'Clip video', 'the clip editor to open', 30000);
+    await click(await button('(//dialog[@open])[last()]', 'Cancel'));
+    await until(async () => (await sheetTitle()) === 'Photos and clips', 'the tray to come back');
+    const still = await until(() => js(`const i = document.querySelector('dialog[open] .tray-item.video .still img');
+      return i && i.naturalWidth > 0 && { size: [i.naturalWidth, i.naturalHeight], shown: i.getBoundingClientRect().width, badge: i.parentNode.querySelector('b').textContent, name: i.closest('.thumb').querySelector('small').textContent };`), 'the still of the waiting video', 30000);
+    check(still.size[0] === 320 && still.size[1] === 240 && still.shown > 60 && still.badge === '▶ 0:02', 'a video waiting in the tray shows a still from it and its length', JSON.stringify(still));
+    await shot('tray-video');
+    await click(await css('dialog[open] .tray-item.video .mini.del'));
+    check(await js(`return !document.querySelector('dialog[open] .tray-item.video') && top.letterEditor.S.pending.size === arguments[0];`, waitingBefore), 'deleting the waiting video takes it out and leaves the letter alone');
+    await click(await button('//dialog[@open]', 'Done'));
+  }
 
   // --- the page size sheet, before saving
   heft = await weight();

@@ -20,6 +20,8 @@ export function videoType() {
   if (typeof MediaRecorder === 'undefined' || !HTMLCanvasElement.prototype.captureStream) return null;
   return VIDEO_TYPES.find((t) => MediaRecorder.isTypeSupported(t)) || null;
 }
+// How fast a clip plays against the video it was cut from. The speed is part of the saved file.
+const SPEEDS = [['¼ speed', 0.25], ['½ speed', 0.5], ['Normal speed', 1], ['2× faster', 2], ['4× faster', 4], ['8× faster', 8]];
 const FULL = { x: 0, y: 0, w: 1, h: 1 };
 const SHAPES = [['Free', null], ['Original', 'orig'], ['Square', 1], ['4:3', 4 / 3], ['3:4', 3 / 4], ['16:9', 16 / 9]];
 
@@ -130,6 +132,27 @@ export async function openVideo(blob) {
   return video;
 }
 
+// A still from a video, for showing it in a list: a small JPEG and the video's length in seconds.
+export async function videoPoster(blob, width = 320) {
+  const video = await openVideo(blob);
+  try {
+    const duration = Number.isFinite(video.duration) ? video.duration : 0;
+    await seek(video, Math.min(1, duration / 4));   // a little way in: first frames are often black
+    const scale = Math.min(1, width / video.videoWidth);
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+    canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+    canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+    const still = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.7));
+    if (!still) throw new Error('No picture could be taken from that video.');
+    return { blob: still, duration };
+  } finally {
+    URL.revokeObjectURL(video.src);
+    video.removeAttribute('src');
+    video.load();
+  }
+}
+
 function seek(video, t) {
   return new Promise((resolve) => {
     if (Math.abs(video.currentTime - t) < 0.0005 && video.readyState >= 2 && !video.seeking) return resolve();
@@ -144,7 +167,8 @@ export function clipSize(video, params) {
   let width = Math.round(Math.min(params.width || DEFAULTS.clip.width, sw));
   let height = Math.max(2, Math.round((width * sh) / sw));
   if (params.format === 'video') { width -= width % 2; height -= height % 2; }   // video sizes must be even
-  return { width, height, frames: Math.max(1, Math.round((params.end - params.start) * (params.fps || DEFAULTS.clip.fps))) };
+  const seconds = (params.end - params.start) / (params.speed || 1);   // how long the clip plays
+  return { width, height, seconds, frames: Math.max(1, Math.round(seconds * (params.fps || DEFAULTS.clip.fps))) };
 }
 
 // Play the frames onto a canvas at their real pace while the browser records it.
@@ -182,6 +206,7 @@ async function recordFrames(frames, width, height, fps, type, bitsPerSecond, onP
 export async function bakeClip(video, params, onProgress = () => {}) {
   const crop = params.crop || FULL;
   const fps = params.fps || DEFAULTS.clip.fps;
+  const speed = params.speed || 1;
   const { width, height, frames: count } = clipSize(video, params);
   if (count * width * height > 48e6) throw new Error('That clip is too long at this size. Shorten it or make it narrower.');
   const canvas = document.createElement('canvas');
@@ -194,7 +219,7 @@ export async function bakeClip(video, params, onProgress = () => {}) {
   video.pause();
   const frames = [];
   for (let i = 0; i < count; i++) {
-    await seek(video, Math.min(params.start + i / fps, video.duration - 0.001));
+    await seek(video, Math.min(params.start + (i * speed) / fps, video.duration - 0.001));
     ctx.drawImage(video, sx, sy, sw, sh, 0, 0, width, height);
     frames.push(ctx.getImageData(0, 0, width, height).data);
     onProgress(`Reading frame ${i + 1} of ${count}`, (i + 1) / count / 2);
@@ -343,6 +368,7 @@ export async function editVideo({ blob, name, params = {}, nameLocked = false })
     const startLabel = h('strong'), endLabel = h('strong');
     const width = h('input', { type: 'number', min: 120, max: 800, step: 10, value: params.width || DEFAULTS.clip.width, inputMode: 'numeric' });
     const fps = h('select', {}, ...[10, 15, 20].map((n) => h('option', { value: n, selected: n === (params.fps || DEFAULTS.clip.fps) }, `${n} per second`)));
+    const speed = h('select', { name: 'speed', 'aria-label': 'Speed' }, ...SPEEDS.map(([label, n]) => h('option', { value: n, selected: n === (params.speed || 1) }, label)));
     const type = videoType();
     const format = h('select', { name: 'format', 'aria-label': 'Format' },
       h('option', { value: 'gif', selected: params.format !== 'video' }, 'GIF (plays everywhere)'),
@@ -354,7 +380,7 @@ export async function editVideo({ blob, name, params = {}, nameLocked = false })
     const videoOnly = h('span.tools', {}, h('label.inline', {}, 'Quality ', sharpness));
     const info = h('p.hint', { role: 'status' });
     const current = () => ({
-      crop: cropper.rect, start, end, width: clamp(Number(width.value) || DEFAULTS.clip.width, 120, 800), fps: Number(fps.value),
+      crop: cropper.rect, start, end, width: clamp(Number(width.value) || DEFAULTS.clip.width, 120, 800), fps: Number(fps.value), speed: Number(speed.value),
       format: format.value, colors: Number(colors.value), dither: dither.checked, quality: Number(sharpness.value),
     });
 
@@ -362,8 +388,9 @@ export async function editVideo({ blob, name, params = {}, nameLocked = false })
       gifOnly.hidden = format.value !== 'gif';
       videoOnly.hidden = format.value !== 'video';
       const size = clipSize(video, current());
-      const long = end - start > DEFAULTS.clip.maxSeconds;
-      info.textContent = `${(end - start).toFixed(1)} seconds · ${size.frames} frames · ${size.width} × ${size.height}` + (long ? ' · long clips make very large files' : '');
+      const long = size.seconds > DEFAULTS.clip.maxSeconds;
+      const length = Number(speed.value) === 1 ? `${size.seconds.toFixed(1)} seconds` : `${(end - start).toFixed(1)} seconds of video · plays ${size.seconds.toFixed(1)} seconds`;
+      info.textContent = `${length} · ${size.frames} frames · ${size.width} × ${size.height}` + (long ? ' · long clips make very large files' : '');
       info.classList.toggle('warn', long);
     }
     function refresh() {
@@ -385,12 +412,17 @@ export async function editVideo({ blob, name, params = {}, nameLocked = false })
       now.textContent = fmtTime(video.currentTime);
       requestAnimationFrame(tick);
     }
-    function play() { playing = true; playBtn.textContent = '❚❚ Pause'; video.currentTime = start; video.play().catch(() => {}); tick(); }
+    function play() {
+      playing = true; playBtn.textContent = '❚❚ Pause'; video.currentTime = start;
+      try { video.playbackRate = Number(speed.value); } catch { /* a speed this browser cannot play live; the saved clip still has it */ }
+      video.play().catch(() => {}); tick();
+    }
     function stop() { playing = false; playBtn.textContent = '▶ Play clip'; video.pause(); }
 
     scrub.addEventListener('input', () => { stop(); show(Number(scrub.value)); });
     width.addEventListener('input', summary);
     fps.addEventListener('change', summary);
+    speed.addEventListener('change', () => { stop(); summary(); });
     format.addEventListener('change', summary);
 
     const edge = (label, value, set) => h('div.edge', {}, h('span', {}, label, ' ', value),
@@ -457,6 +489,7 @@ export async function editVideo({ blob, name, params = {}, nameLocked = false })
         h('label.inline', {}, 'Save as ', format),
         h('label.inline', {}, 'Width ', width, ' px'),
         h('label.inline', {}, 'Frames ', fps),
+        h('label.inline', {}, 'Speed ', speed),
         h('button', { type: 'button', onclick: () => cropper.reset() }, 'Whole frame')),
       h('div.tools', {}, gifOnly, videoOnly),
       info, progress);

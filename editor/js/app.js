@@ -6,7 +6,7 @@ import { h, sheet, toast, slug, fmtBytes, clamp, settings } from './util.js';
 import { idb } from './idb.js';
 import { GitHubStore, LocalStore, detectLocal } from './store.js';
 import { parseLetter, generateLetter, newLetter, setIndexLink, isListed, classFor, cleanInline, tidyInline, rowStyle, uid, isVideoPath, parsePos, tileStyle, MAX_ZOOM } from './letter.js';
-import { bakeImage, editImage, editVideo, kindOf } from './media.js';
+import { bakeImage, editImage, editVideo, kindOf, videoPoster } from './media.js';
 import * as gphotos from './gphotos.js';
 
 const $ = (id) => document.getElementById(id);
@@ -768,6 +768,7 @@ function deleteAsset(path) {
   changed();
 }
 function deleteSource(source) {
+  source.poster?.then((poster) => poster && URL.revokeObjectURL(poster.url));
   S.sources.delete(source.id);
   idb.del(`src:${source.id}`);
   changed();
@@ -800,6 +801,17 @@ async function importFiles(files, place) {
   changed();
   return added;
 }
+
+// The still shown for a video waiting in the tray, made once for each video. Null when it cannot be made.
+// They are made one at a time: a phone cannot hold many long videos open at once.
+let posterQueue = Promise.resolve();
+function posterFor(source) {
+  source.poster ??= (posterQueue = posterQueue.then(() => videoPoster(source.blob)).then(
+    ({ blob, duration }) => ({ url: URL.createObjectURL(blob), duration }),
+    () => null));
+  return source.poster;
+}
+const fmtLength = (seconds) => { const s = Math.round(seconds); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 
 function trayItems() {
   const used = usedPaths();
@@ -884,9 +896,14 @@ function openTray() {
       const items = trayItems();
       grid.replaceChildren(...items.map((item) => {
         if (item.source) {
+          // A still from the video once it is ready; the film icon stays if this browser cannot play it.
+          const still = h('span.still', {}, '🎞');
+          posterFor(item.source).then((poster) => {
+            if (poster) still.replaceChildren(h('img', { alt: '', src: poster.url }), h('b', {}, `▶ ${fmtLength(poster.duration)}`));
+          });
           return h('div.tray-item.video', {},
-            h('button.thumb', { type: 'button', onclick: async () => { const path = await clipSource(item.source); if (path) { placeAsset(path); draw(); } } },
-              h('span', {}, '🎞'), h('small', {}, item.source.name), h('em', {}, 'Tap to clip')),
+            h('button.thumb', { type: 'button', title: item.source.name, onclick: async () => { const path = await clipSource(item.source); if (path) { placeAsset(path); draw(); } } },
+              still, h('small', {}, item.source.name), h('em', {}, 'Tap to clip')),
             h('button.mini.del', { type: 'button', 'aria-label': `Delete ${item.source.name}`, onclick: () => { deleteSource(item.source); draw(); } }, '✕'));
         }
         const name = item.path.split('/').pop();

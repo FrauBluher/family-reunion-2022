@@ -12,6 +12,10 @@ It is plain static files: GitHub Pages serves it next to the site, at `/editor/`
 - A placed photo or clip can be edited again: select it and press **Edit**, or tap it twice. Photos can be
   cropped, turned, and given a size (800 to 2400 pixels wide) and a JPEG quality. The editor shows the
   result at actual size, with its file size, before you use it.
+- A video waiting in "Photos and clips" shows a still from it and its length, so you can tell videos apart
+  before clipping them. (The film icon stays if this browser cannot play the video.)
+- A clip can play slower or faster than the video it is cut from (¼ speed to 8× faster). The speed is
+  part of the saved file; faster clips have fewer frames and are smaller.
 - A clip is previewed before it is placed, with its file size. Choose GIF (with 32 to 255 colours) or a
   small silent looping video, which is many times smaller. The video is MP4 where the browser can record
   it (Chrome, Safari) and WebM otherwise (Firefox); WebM does not play on iPhones older than iOS 17.4.

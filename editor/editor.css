@@ -99,8 +99,10 @@ details .field { margin-top: 8px; }
 .tray .thumb { display: flex; flex-direction: column; align-items: stretch; gap: 4px; width: 100%; height: auto; min-height: 0; padding: 4px; white-space: normal; }
 .tray .thumb img, .tray .thumb video { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 3px; background: var(--wash); display: block; }
 .tray .thumb small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
-.tray .video .thumb { aspect-ratio: 1 / 1.18; justify-content: center; text-align: center; }
-.tray .video .thumb span { font-size: 28px; }
+.tray .video .thumb { text-align: center; }
+.tray .video .still { position: relative; display: flex; align-items: center; justify-content: center; aspect-ratio: 1; font-size: 28px; border-radius: 3px; background: var(--wash); overflow: hidden; }
+.tray .video .still img { position: absolute; inset: 0; height: 100%; }
+.tray .video .still b { position: absolute; left: 4px; bottom: 4px; padding: 1px 6px; border-radius: 9px; background: rgb(0 0 0 / .65); color: #fff; font-size: 11px; font-weight: 600; }
 .tray .video .thumb em { font-style: normal; color: var(--accent); font-size: 13px; }
 .tray .mini { position: absolute; top: 8px; min-height: 0; width: 30px; height: 30px; padding: 0; border-radius: 15px; background: rgb(255 255 255 / .92); font-size: 14px; }
 .tray .mini.edit { left: 8px; }
