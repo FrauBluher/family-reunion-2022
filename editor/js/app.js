@@ -5,7 +5,7 @@ import config from '../config.js';
 import { h, sheet, toast, slug, fmtBytes, clamp, settings } from './util.js';
 import { idb } from './idb.js';
 import { GitHubStore, LocalStore, detectLocal } from './store.js';
-import { parseLetter, generateLetter, newLetter, setIndexLink, isListed, classFor, cleanInline, tidyInline, rowStyle, uid, isVideoPath, parsePos, tileStyle, MAX_ZOOM } from './letter.js';
+import { parseLetter, generateLetter, newLetter, setIndexLink, isListed, classFor, cleanInline, tidyInline, rowStyle, uid, isVideoPath, parsePos, tileStyle, MAX_ZOOM, blockKey, baseOf, mergeBlocks } from './letter.js';
 import { bakeImage, editImage, editVideo, kindOf, videoPoster } from './media.js';
 import * as gphotos from './gphotos.js';
 
@@ -26,6 +26,12 @@ const S = {
   sources: new Map(),     // originals kept on this device: id → { id, kind, name, blob }
   meta: {},               // path → { sourceId, params }: how a picture was made, to re-edit it
   dirty: false,
+  // Only when the folder is shared (the editor runs from a laptop): what has not reached it yet.
+  base: null,             // the letter as the folder last had it, to combine changes with other people's
+  rev: 0,                 // counts changes, to notice one made while a save was on its way
+  fresh: new Set(),       // waiting pictures the folder has never had under that name
+  metaDirty: new Set(),   // paths whose meta entry has changed
+  listedDirty: false,
   sel: { block: null, tile: null },
   repos: false,
   undo: [],
@@ -40,6 +46,9 @@ const selBlock = () => blockById(S.sel.block);
 const selTile = () => selBlock()?.tiles?.find((t) => t.id === S.sel.tile);
 const usedPaths = () => new Set(S.model.blocks.flatMap((b) => (b.tiles || []).map((t) => t.src)));
 const draftKey = () => `draft:${S.store.kind}:${S.path}`;
+// The folder is one everybody works in at once: every change goes to it as it is made.
+const shared = () => Boolean(S.store?.shared);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function urlFor(path) {
   if (urls.has(path)) return urls.get(path);
@@ -49,12 +58,22 @@ function urlFor(path) {
   }
   return /^(https?:|data:|blob:)/.test(path) ? path : S.store.url(path);
 }
-function setBlob(path, blob) {
+function dropUrl(path) {
   if (urls.has(path)) URL.revokeObjectURL(urls.get(path));
   urls.delete(path);
+}
+function setBlob(path, blob) {
+  dropUrl(path);
+  if (!S.published.has(path) && !S.pending.has(path)) S.fresh.add(path);
   S.pending.set(path, blob);
   S.deletes.delete(path);
   idb.set(`out:${draftKey()}:${path}`, blob);
+  kick();
+}
+// How a picture was made (which original, which crop), so it can be edited again. null forgets it.
+function setMeta(path, entry) {
+  if (entry) S.meta[path] = entry; else delete S.meta[path];
+  S.metaDirty.add(path);
 }
 function freePath(base, ext) {
   const taken = (p) => S.pending.has(p) || S.published.has(p);
@@ -65,7 +84,11 @@ function freePath(base, ext) {
 
 function changed(structural = true) {
   S.dirty = true;
+  S.rev++;
+  kick(600);
   if (structural) render();
+  // Otherwise the canvas was changed in place (typing, dragging a photo) and already shows the model.
+  else for (const b of S.model.blocks) { const had = drawn.get(b.id); if (had) had.key = drawKey(b); }
   status();
   clearTimeout(changed.timer);
   changed.timer = setTimeout(saveDraft, 400);
@@ -92,7 +115,9 @@ function saveDraft() {
     pending: [...S.pending.keys()],
     deletes: [...S.deletes],
     meta: S.meta,
-    sources: [...S.sources.values()].map(({ id, kind, name }) => ({ id, kind, name })),
+    // In a shared folder only what has not reached it is kept here; the folder has the rest.
+    sources: [...S.sources.values()].filter((s) => !shared() || (s.blob && !s.sent)).map(({ id, kind, name }) => ({ id, kind, name })),
+    base: S.base, fresh: [...S.fresh], metaDirty: [...S.metaDirty], listedDirty: S.listedDirty,
   });
 }
 
@@ -103,11 +128,18 @@ async function connect() {
   const cfg = { ...config, ...settings.all };
   S.store = local ? new LocalStore(local) : new GitHubStore({ owner: cfg.owner, repo: cfg.repo, branch: cfg.branch, token: cfg.token });
   $('where').textContent = S.store.label;
+  $('save').hidden = shared();   // nothing to press: a shared folder is saved to as you go
   if (!S.store.ready) {
     await openSettings(true);
     if (!S.store.ready) return status('Not signed in');
   }
   await loadLetters();
+  if (shared()) listenShared();
+}
+
+function fillPicker() {
+  $('letter').replaceChildren(...S.letters.map((p) => h('option', { value: p }, `${p.slice(0, 4)} letter`)), h('option', { value: '+' }, 'New letter…'));
+  if (S.path) $('letter').value = S.path;
 }
 
 async function loadLetters(prefer) {
@@ -122,15 +154,24 @@ async function loadLetters(prefer) {
   }
   const drafts = (await idb.get(`drafts:${S.store.kind}`)) || [];
   S.letters = [...new Set([...files.map((f) => f.name).filter((n) => /^\d{4}letter\.html$/.test(n)), ...drafts])].sort().reverse();
-  const picker = $('letter');
-  picker.replaceChildren(...S.letters.map((p) => h('option', { value: p }, `${p.slice(0, 4)} letter`)), h('option', { value: '+' }, 'New letter…'));
+  fillPicker();
   const first = prefer || sessionStorage.getItem('letter-editor:last') || S.letters[0];
   if (first && S.letters.includes(first)) await openLetter(first);
   else if (S.letters.length) await openLetter(S.letters[0]);
   else await createLetter();
 }
 
+// Where each letter was scrolled to, to come back to the same spot.
+const scrolls = new Map();
+
 async function openLetter(path) {
+  // Leaving a letter keeps everything done in it: the last changes are stored (and, in a shared
+  // folder, sent) before the other letter opens, and are there again on coming back.
+  if (S.path) {
+    scrolls.set(S.path, frame.contentWindow.scrollY);
+    clearTimeout(changed.timer);
+    if (shared()) await quiet(); else saveDraft();
+  }
   status('Loading…');
   S.path = path;
   S.year = path.slice(0, 4);
@@ -138,14 +179,15 @@ async function openLetter(path) {
   S.sel = { block: null, tile: null };
   S.undo = [];
   S.pending = new Map(); S.deletes = new Set(); S.sources = new Map(); S.meta = {};
+  S.fresh = new Set(); S.metaDirty = new Set(); S.listedDirty = false; S.base = null;
   for (const u of urls.values()) URL.revokeObjectURL(u);
   urls.clear();
   $('letter').value = path;
   sessionStorage.setItem('letter-editor:last', path);
 
-  let remote, pics, index;
+  let remote, pics, index, work;
   try {
-    [remote, pics, index] = await Promise.all([S.store.readText(path), S.store.list(S.picsDir), S.store.readText('index.html')]);
+    [remote, pics, index, work] = await Promise.all([S.store.readText(path), S.store.list(S.picsDir), S.store.readText('index.html'), shared() ? S.store.work(S.year) : null]);
   } catch (err) {
     status('Could not load');
     return toast(err.message, 'error');
@@ -157,7 +199,11 @@ async function openLetter(path) {
   S.dirty = !remote;
 
   const draft = await idb.get(draftKey());
-  if (draft) {
+  if (shared()) {
+    S.base = remote ? baseOf(S.model.blocks) : null;
+    takeWork(work);
+    if (draft) await restoreShared(draft, Boolean(remote));
+  } else if (draft) {
     for (const src of draft.sources || []) {
       const blob = await idb.get(`src:${src.id}`);
       if (blob) S.sources.set(src.id, { ...src, blob });
@@ -177,8 +223,11 @@ async function openLetter(path) {
     }
   }
   render();
+  frame.contentWindow.scrollTo(0, scrolls.get(path) || 0);
   status();
   refreshGit();
+  kick();
+  sendSources();
 }
 
 async function createLetter() {
@@ -198,6 +247,7 @@ async function createLetter() {
 }
 
 async function save() {
+  if (shared()) { kick(); return toast('Nothing to do: everything is saved to the laptop as you go.'); }
   if (!S.store.ready && !(await openSettings(true))) return;
   const button = $('save');
   button.disabled = true;
@@ -311,9 +361,10 @@ function openWeight() {
 function status(text) {
   const tray = trayItems().length;
   $('media').textContent = tray ? `Photos (${tray})` : 'Photos';
-  $('state').textContent = text || (S.dirty ? 'Unsaved changes' : S.path ? 'Saved' : '');
-  $('state').classList.toggle('dirty', !text && S.dirty);
-  $('save').classList.toggle('primary', S.dirty);
+  const waiting = shared() ? Boolean(sync.error) || unsent() : S.dirty;
+  $('state').textContent = text || (shared() ? sharedState() : S.dirty ? 'Unsaved changes' : S.path ? 'Saved' : '');
+  $('state').classList.toggle('dirty', !text && waiting);
+  $('save').classList.toggle('primary', waiting);
   const total = S.path ? pageWeight().total : 0;
   $('weight').textContent = S.path ? `Page ${fmtBytes(total)}` : '';
   $('weight').classList.toggle('heavy', total > 20e6);
@@ -327,7 +378,7 @@ function frameReady() {
     frame.srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><base href="${siteRoot}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="letters.css"><link rel="stylesheet" href="${new URL('canvas.css', location.href).href}">
-</head><body><div id="content"></div></body></html>`;
+</head><body><div id="content"></div><div id="ed-others" aria-hidden="true"></div></body></html>`;
   });
 }
 const doc = () => frame.contentDocument;
@@ -387,13 +438,38 @@ function renderBlock(b) {
   return raw;
 }
 
-function render() {
+// What is on the canvas now: block id → { el, key }. A redraw touches only the blocks that changed,
+// so a change arriving from someone else does not disturb the paragraph being typed in, restart the
+// clips, or fetch every picture again.
+let drawn = new Map();
+const drawKey = (b) => blockKey(b) + (b.tiles ? b.tiles.map((t) => `|${t.id}|${urlFor(t.src)}`).join('') : '');
+
+// fromOthers: the redraw is for someone else's change, so what this person is in the middle of stays.
+function render(fromOthers = false) {
   const d = doc();
   if (!d) return;
   const y = frame.contentWindow.scrollY;
+  const repos = S.repos && (fromOthers === true || gesture);
   S.repos = false;
-  d.getElementById('content').replaceChildren(...S.model.blocks.map(renderBlock));
+  const root = d.getElementById('content');
+  const active = d.activeElement?.closest?.('p[data-block]');
+  const sel = d.getSelection();
+  const caret = active && sel.rangeCount && active.contains(sel.anchorNode) ? [sel.anchorNode, sel.anchorOffset, sel.focusNode, sel.focusOffset] : null;
+  const next = new Map();
+  S.model.blocks.forEach((b, i) => {
+    const key = drawKey(b), had = drawn.get(b.id);
+    const el = had && had.key === key && had.el.parentNode === root ? had.el : renderBlock(b);
+    next.set(b.id, { el, key });
+    if (root.children[i] !== el) root.insertBefore(el, root.children[i] || null);
+  });
+  while (root.children.length > S.model.blocks.length) root.lastElementChild.remove();
+  drawn = next;
+  if (active?.isConnected && d.activeElement !== active) {   // it was moved: put the cursor back
+    active.focus({ preventScroll: true });
+    if (caret) try { sel.setBaseAndExtent(...caret); } catch { /* the text under the cursor is gone */ }
+  }
   frame.contentWindow.scrollTo(0, y);
+  if (repos && selTile()) S.repos = true;
   mark();
 }
 
@@ -405,6 +481,8 @@ function mark() {
   if (tile) { tile.classList.add('ed-sel'); if (S.repos) tile.classList.add('ed-repos'); }
   else if (block && block.tagName !== 'P') block.classList.add('ed-sel');
   renderBar();
+  announce();
+  placeOthers();
 }
 
 function select(block, tile = null) {
@@ -435,6 +513,7 @@ function syncText(p) {
   if (html === b.html) return;
   b.html = html;
   changed(false);
+  announce();
 }
 
 function wireFrame() {
@@ -452,6 +531,8 @@ function wireFrame() {
     const t = e.target.closest('[data-tile]') && selTile();
     if (t && !S.repos) editAsset(t.src);
   });
+  d.addEventListener('selectionchange', announce);
+  new ResizeObserver(placeOthers).observe(d.getElementById('content'));
   // Every photo sits in a link, and browsers (Firefox above all) start dragging a pressed link.
   d.addEventListener('dragstart', (e) => e.preventDefault());
   d.addEventListener('focusin', (e) => {
@@ -533,6 +614,7 @@ function wireFrame() {
   };
   // Re-read where the picture is, so the next move is measured from here.
   const grip = (img, t) => {
+    gesture = true;
     const [x, y] = parsePos(t.pos);
     drag = { img, t, x, y, zoom: t.zoom || 1, at: centre(), spread: spread() };
   };
@@ -561,6 +643,7 @@ function wireFrame() {
     if (!touches.delete(e.pointerId) || !drag) return;
     if (touches.size) return grip(drag.img, drag.t);
     drag = null;
+    gesture = false;
     changed(false);
     renderBar();
   };
@@ -578,6 +661,9 @@ function wireFrame() {
     hit.img.style.cssText = tileStyle(hit.t);
   }, { passive: false });
 }
+
+// True while a finger or the mouse is dragging a photo in Reframe: other people's changes wait.
+let gesture = false;
 
 // How far, in pixels, a picture can slide inside its frame at this zoom: [across, down].
 function reframeRoom(img, zoom) {
@@ -717,15 +803,17 @@ async function blobFor(path) {
 async function editAsset(path) {
   const meta = S.meta[path];
   const source = meta && S.sources.get(meta.sourceId);
+  const original = source ? await sourceMedia(source).catch(() => null) : null;
   const isClip = /\.(gif|webm|mp4)$/i.test(path);
   const ext = path.split('.').pop().toLowerCase();
   const name = path.split('/').pop().replace(/\.[^.]+$/, '');
-  const nameLocked = S.published.has(path);
+  // A file already on the site keeps its name; in a shared folder nothing is on the site until it is pushed.
+  const nameLocked = !shared() && S.published.has(path);
   let out;
   try {
-    if (source && source.kind === 'video') out = await editVideo({ blob: source.blob, name, params: meta.params, nameLocked });
-    else if (isClip) return toast('The video this clip came from is not on this device. Add the video again to cut a new clip.', 'error');
-    else if (source) out = await editImage({ blob: source.blob, name, params: meta.params, nameLocked });
+    if (original && source.kind === 'video') out = await editVideo({ blob: original, name, params: meta.params, nameLocked });
+    else if (isClip) return toast(shared() ? 'The video this clip came from has not reached the laptop yet. Try again in a moment, or add the video again.' : 'The video this clip came from is not on this device. Add the video again to cut a new clip.', 'error');
+    else if (original) out = await editImage({ blob: original, name, params: meta.params, nameLocked });
     else out = await editImage({ blob: await blobFor(path), name, params: {}, nameLocked });
   } catch (err) { return toast(err.message, 'error'); }
   if (!out) return;
@@ -737,40 +825,64 @@ async function editAsset(path) {
     S.pending.delete(path);
     idb.del(`out:${draftKey()}:${path}`);
     if (S.published.has(path)) S.deletes.add(path);
-    S.model.blocks.forEach((b) => (b.tiles || []).forEach((t) => { if (t.src === path) { if (t.href === t.src) t.href = target; t.src = target; } }));
-    delete S.meta[path];
+    S.fresh.delete(path);
+    retarget(path, target);
+    setMeta(path, null);
   }
   setBlob(target, out.blob);
-  S.meta[target] = { sourceId: source ? source.id : undefined, params: source ? out.params : {} };
+  setMeta(target, original ? { sourceId: source.id, params: out.params } : { params: {} });
   changed();
+}
+
+// Point every place in the letter that shows one picture at another file.
+function retarget(from, to) {
+  S.model.blocks.forEach((b) => (b.tiles || []).forEach((t) => { if (t.src === from) { if (t.href === t.src) t.href = to; t.src = to; } }));
+}
+
+// The original of a picture or a video: from this device when it is here, otherwise from the laptop.
+// A video on the laptop is played from there, not fetched whole.
+async function sourceMedia(source) {
+  if (source.blob) return source.blob;
+  if (!shared()) throw new Error('The original is not on this device.');
+  const url = S.store.sourceUrl(S.year, source.id);
+  if (source.kind === 'video') return url;
+  const res = await fetch(url, { cache: 'no-store' });
+  if (!res.ok) throw new Error('The original could not be fetched from the laptop.');
+  return res.blob();
 }
 
 async function clipSource(source) {
   let out;
   try {
-    out = await editVideo({ blob: source.blob, name: slug(source.name), params: {} });
+    out = await editVideo({ blob: await sourceMedia(source), name: slug(source.name), params: {} });
   } catch (err) { return toast(err.message, 'error'); }
   if (!out) return null;
   const path = freePath(out.name, out.ext);
   setBlob(path, out.blob);
-  S.meta[path] = { sourceId: source.id, params: out.params };
+  setMeta(path, { sourceId: source.id, params: out.params });
   changed();
   return path;
 }
 
 function deleteAsset(path) {
   const meta = S.meta[path];
-  if (meta?.sourceId) { S.sources.delete(meta.sourceId); idb.del(`src:${meta.sourceId}`); }
-  delete S.meta[path];
+  const source = meta?.sourceId && S.sources.get(meta.sourceId);
+  if (source) forgetSource(source);
+  setMeta(path, null);
+  S.fresh.delete(path);
   S.pending.delete(path);
   idb.del(`out:${draftKey()}:${path}`);
   if (S.published.has(path)) S.deletes.add(path);
   changed();
 }
-function deleteSource(source) {
-  source.poster?.then((poster) => poster && URL.revokeObjectURL(poster.url));
+function forgetSource(source) {
+  source.poster?.then((poster) => poster?.blob && URL.revokeObjectURL(poster.url));
   S.sources.delete(source.id);
   idb.del(`src:${source.id}`);
+  if (shared() && source.sent) S.store.removeSource(S.year, source.id).catch((err) => toast(err.message, 'error'));
+}
+function deleteSource(source) {
+  forgetSource(source);
   changed();
 }
 
@@ -788,7 +900,7 @@ async function importFiles(files, place) {
         S.sources.set(source.id, source);
         idb.set(`src:${source.id}`, file);
         setBlob(path, out.blob);
-        S.meta[path] = { sourceId: source.id, params: {} };
+        setMeta(path, { sourceId: source.id, params: {} });
         added.push(path);
       } else {
         S.sources.set(source.id, source);
@@ -799,6 +911,7 @@ async function importFiles(files, place) {
   }
   if (place) for (const item of added) if (typeof item === 'string') placeAsset(item);
   changed();
+  sendSources();
   return added;
 }
 
@@ -806,8 +919,10 @@ async function importFiles(files, place) {
 // They are made one at a time: a phone cannot hold many long videos open at once.
 let posterQueue = Promise.resolve();
 function posterFor(source) {
-  source.poster ??= (posterQueue = posterQueue.then(() => videoPoster(source.blob)).then(
-    ({ blob, duration }) => ({ url: URL.createObjectURL(blob), duration }),
+  // Someone else's video: the still they made is on the laptop, and the video need not be fetched for it.
+  if (!source.blob && source.hasPoster) source.poster ??= Promise.resolve({ url: S.store.posterUrl(S.year, source.id), duration: source.seconds || 0 });
+  source.poster ??= (posterQueue = posterQueue.then(async () => videoPoster(await sourceMedia(source))).then(
+    ({ blob, duration }) => ({ url: URL.createObjectURL(blob), duration, blob }),
     () => null));
   return source.poster;
 }
@@ -887,7 +1002,7 @@ function addLink() {
 
 function openTray() {
   const picker = h('input', { type: 'file', accept: 'image/*,video/*', multiple: true, hidden: true });
-  return sheet('Photos and clips', (close) => {
+  const opened = sheet('Photos and clips', (close) => {
     const grid = h('div.tray');
     const where = h('p.hint');
     const draw = () => {
@@ -912,8 +1027,9 @@ function openTray() {
         const fallback = S.store.fallbackUrl?.(item.path);
         if (fallback) img.addEventListener('error', () => { if (img.src !== fallback) img.src = fallback; }, { once: true });
         img.src = urlFor(item.path);
+        const size = waiting ? waiting.size : shared() ? S.published.get(item.path) : 0;
         return h('div.tray-item', {},
-          h('button.thumb', { type: 'button', title: name, onclick: () => { placeAsset(item.path); draw(); } }, img, h('small', {}, waiting ? `${name} · ${fmtBytes(waiting.size)}` : name)),
+          h('button.thumb', { type: 'button', title: name, onclick: () => { placeAsset(item.path); draw(); } }, img, h('small', {}, size ? `${name} · ${fmtBytes(size)}` : name)),
           h('button.mini.edit', { type: 'button', 'aria-label': `Edit ${name}`, onclick: async () => { await editAsset(item.path); draw(); } }, '✎'),
           h('button.mini.del', { type: 'button', 'aria-label': `Delete ${name}`, onclick: () => { if (!S.published.has(item.path) || confirm(`Delete ${name} from the site?`)) { deleteAsset(item.path); draw(); } } }, '✕'));
       }));
@@ -929,6 +1045,7 @@ function openTray() {
       if (videos.length === 1 && added.length === 1) { const path = await clipSource(videos[0]); if (path) { placeAsset(path); draw(); } }
     });
     draw();
+    trayDraw = draw;
     return [
       h('div.actions.start', {},
         h('button.primary', { type: 'button', onclick: () => picker.click() }, '+ From this device'),
@@ -938,7 +1055,9 @@ function openTray() {
       h('div.actions', {}, h('button', { type: 'button', onclick: () => close() }, 'Done')),
     ];
   }, { wide: true });
+  return opened.finally(() => { trayDraw = null; });
 }
+let trayDraw = null;   // redraws the open tray when someone else adds or removes a picture
 
 function openGooglePhotos() {
   const clientId = settings.all.googleClientId;
@@ -1004,7 +1123,7 @@ async function openPublish() {
   const git = await refreshGit();
   const commands = `git add -A\ngit commit -m "${S.year} letter"\ngit push`;
   return sheet('Publish', (close) => [
-    h('p', {}, 'Save has written the letter and its pictures into the folder. To put them on the site, run these in that folder:'),
+    h('p', {}, 'The letter and its pictures are in the folder on the laptop. To put them on the site, run these in that folder:'),
     h('pre.commands', {}, commands),
     h('p.hint', {}, !git?.repo ? 'This folder is not a git checkout, so there is nothing to push from here.'
       : git.changed || git.ahead ? `Waiting now: ${git.changed} changed file${git.changed === 1 ? '' : 's'}${git.ahead ? `, ${git.ahead} commit${git.ahead === 1 ? '' : 's'} not pushed` : ''}. The site updates about a minute after the push.`
@@ -1038,7 +1157,7 @@ function openSettings(first = false) {
         close(true);
       },
     },
-    local ? h('p', {}, 'Running from a copy of the site on this computer. Save writes into that folder and nothing else: when the letter is ready, commit and push it yourself (⋯ → Publish shows the commands). No GitHub token is needed here.') : [
+    local ? h('p', {}, 'Running from a copy of the site on a laptop. Everything is saved into that folder as you go, and everyone who has this page open from the same laptop works on the same letter and sees each change at once. Nothing reaches the site until the letter is committed and pushed by hand (⋯ → Publish shows the commands). No GitHub token is needed here.') : [
       h('p', {}, 'Save writes straight to the site’s GitHub repository, so the editor needs a token that is allowed to.'),
       field('GitHub token', 'token', { type: 'password', placeholder: 'github_pat_…', autofocus: true }),
       h('details', { open: !now.token }, h('summary', {}, 'How to get a token (about two minutes, once per device)'),
@@ -1070,14 +1189,14 @@ function openSettings(first = false) {
 
 function openMenu() {
   return sheet('More', (close) => {
-    const listed = h('input', { type: 'checkbox', checked: S.listed, onchange: () => { S.listed = listed.checked; changed(false); } });
-    const kept = [...S.sources.values()].reduce((n, s) => n + s.blob.size, 0);
+    const listed = h('input', { type: 'checkbox', checked: S.listed, onchange: () => { S.listed = listed.checked; S.listedDirty = true; changed(false); } });
+    const kept = shared() ? 0 : [...S.sources.values()].reduce((n, s) => n + s.blob.size, 0);
     const item = (label, fn, help) => h('button.menu-item', { type: 'button', onclick: () => { close(); fn(); } }, h('span', {}, label), help ? h('small', {}, help) : null);
     return [
-      h('label.check.menu-item', {}, listed, h('span', {}, ` Link the ${S.year} letter from the home page`), h('small', {}, 'Leave off until the letter is ready. Takes effect on Save.')),
+      h('label.check.menu-item', {}, listed, h('span', {}, ` Link the ${S.year} letter from the home page`), h('small', {}, shared() ? 'Leave off until the letter is ready.' : 'Leave off until the letter is ready. Takes effect on Save.')),
       h('a.menu-item', { href: `${siteRoot}${S.path}`, target: '_blank', rel: 'noopener' }, h('span', {}, 'Open the page as visitors see it ↗'), h('small', {}, 'Shows the last saved version.')),
       item('Undo', undo, 'Steps back through moves, deletions and placements.'),
-      item('Discard unsaved changes', async () => {
+      shared() ? null : item('Discard unsaved changes', async () => {
         if (!confirm('Throw away everything not saved yet, including photos added since the last save?')) return;
         for (const p of S.pending.keys()) idb.del(`out:${draftKey()}:${p}`);
         await idb.del(draftKey());
@@ -1088,10 +1207,440 @@ function openMenu() {
         S.sources = new Map();
         saveDraft(); status();
       }, 'Originals are kept so crops and clips can be redone. Pictures in the letter are not affected.') : null,
+      shared() ? item(`Your name here: ${myName()}`, () => {
+        const name = prompt('The name the others see next to where you are working:', myName());
+        if (name === null) return;
+        if (name.trim()) localStorage.setItem('letter-editor:name', name.trim().slice(0, 30)); else localStorage.removeItem('letter-editor:name');
+        announce();
+      }, 'Shown to everyone else editing this letter.') : null,
       S.store.kind === 'local' ? item('Publish', openPublish, 'The git commands that put the saved letter on the site.') : null,
       item('Settings', async () => { if ((await openSettings()) && S.store.kind === 'github') loadLetters(S.path); }, S.store.label),
     ];
   });
+}
+
+// ---------------------------------------------------------------- the shared folder
+//
+// When the editor runs from a laptop (editor/serve.js), the folder there is the one copy everyone
+// works on. Each change is sent to it as it is made, pictures first, and every other browser that
+// has the editor open is told and redraws. What has not arrived yet stays in this browser (and in
+// its storage, so a reload or a dropped connection loses nothing) and is sent again until it lands.
+
+const sync = { timer: null, due: 0, running: false, again: false, pull: false, error: '', sending: '' };
+
+// Is anything of the letter itself still to reach the folder? (Originals travel separately.)
+const unsent = () => S.dirty || S.pending.size > 0 || S.deletes.size > 0 || S.metaDirty.size > 0 || S.listedDirty;
+const originalsWaiting = () => [...S.sources.values()].filter((x) => x.blob && !x.sent).length;
+
+function sharedState() {
+  if (!S.path) return '';
+  if (sync.error) return `Not saved yet: ${sync.error} Trying again…`;
+  if (sync.sending) return sync.sending;
+  if (unsent()) return 'Saving…';
+  const originals = originalsWaiting();
+  return originals ? `Saved · sending ${originals} original${originals === 1 ? '' : 's'}` : 'Saved';
+}
+
+// Ask for a save soon. Typing asks many times; one save every little while is enough.
+function kick(delay = 0) {
+  if (!shared() || !S.path) return;
+  const due = performance.now() + delay;
+  if (sync.timer && sync.due <= due) return;
+  clearTimeout(sync.timer);
+  sync.due = due;
+  sync.timer = setTimeout(pump, delay);
+}
+
+async function pump() {
+  sync.timer = null;
+  if (sync.running) { sync.again = true; return; }
+  sync.running = true;
+  const path = S.path;
+  try {
+    do {
+      sync.again = false;
+      await pass(path);
+    } while (sync.again && S.path === path);
+    sync.error = '';
+  } catch (err) {
+    sync.error = err.message;
+    kick(4000);
+  } finally {
+    sync.running = false;
+    sync.sending = '';
+    saveDraft();
+    status();
+    refreshGit();
+  }
+}
+
+// Wait until nothing is on its way (used before leaving a letter).
+async function quiet() {
+  if (sync.timer) { clearTimeout(sync.timer); sync.timer = null; if (!sync.error) await pump(); }
+  while (sync.running) await sleep(50);
+  saveDraft();
+}
+
+// One round: send what is waiting, in the order other people need it.
+async function pass(path) {
+  const store = S.store, year = S.year;
+  const here = () => S.path === path;
+  if (sync.pull) { sync.pull = false; await pullPage(); if (!here()) return; }
+
+  // Pictures first, so they are there when the page that shows them arrives.
+  const total = S.pending.size;
+  let n = 0;
+  for (const [p, blob] of [...S.pending]) {
+    if (S.pending.get(p) !== blob) continue;                 // replaced or dropped since
+    sync.sending = `Sending ${++n} of ${total}…`;
+    status();
+    try {
+      await store.write(p, blob, S.fresh.has(p) ? null : undefined);
+    } catch (err) {
+      if (!err.conflict) throw err;
+      takeAnotherName(p);                                    // someone added a file of that name at the same moment
+      sync.again = true;
+      continue;
+    }
+    if (!here()) return;
+    S.fresh.delete(p);
+    S.published.set(p, blob.size);
+    if (S.pending.get(p) === blob) { S.pending.delete(p); idb.del(`out:${draftKey()}:${p}`); } else sync.again = true;
+  }
+  sync.sending = '';
+
+  for (const p of [...S.metaDirty]) {
+    if (S.pending.has(p)) continue;
+    await store.putMeta(year, p, S.meta[p] || null);
+    if (!here()) return;
+    S.metaDirty.delete(p);
+  }
+  for (const p of [...S.deletes]) {
+    if (!S.pending.has(p)) { await store.remove(p); if (!here()) return; S.published.delete(p); dropUrl(p); }
+    S.deletes.delete(p);
+  }
+
+  // The page. Refused when someone else saved since this browser last looked: take theirs in, then try again.
+  if (S.dirty) {
+    const rev = S.rev, blocks = S.model.blocks.slice(), base = baseOf(blocks);
+    try {
+      const out = await store.write(path, generateLetter({ ...S.model, blocks }), S.baseVersion);
+      if (!here()) return;
+      S.baseVersion = out.version;
+      S.base = base;
+      if (S.rev === rev) S.dirty = false; else sync.again = true;
+    } catch (err) {
+      if (!err.conflict) throw err;
+      await pullPage();
+      sync.again = true;
+    }
+  }
+  if (S.listedDirty && here()) {
+    const index = await store.readText('index.html');
+    const next = index ? setIndexLink(index.text, year, S.listed) : null;
+    try {
+      if (next && next !== index.text) await store.write('index.html', next, index.version);
+      S.listedDirty = false;
+    } catch (err) { if (!err.conflict) throw err; sync.again = true; }
+  }
+}
+
+// Two people added a picture under one name at the same moment: this one takes the next free name.
+function takeAnotherName(path) {
+  const blob = S.pending.get(path);
+  if (!S.published.has(path)) S.published.set(path, 0);     // its real size arrives with the news of it
+  const [, name, ext] = /([^/]+)\.([^.]+)$/.exec(path);
+  const target = freePath(name, ext);
+  S.pending.delete(path);
+  S.fresh.delete(path);
+  idb.del(`out:${draftKey()}:${path}`);
+  dropUrl(path);
+  const meta = S.meta[path];
+  delete S.meta[path];
+  S.metaDirty.delete(path);
+  setBlob(target, blob);
+  if (meta) setMeta(target, meta);
+  if (usedPaths().has(path)) { retarget(path, target); changed(); }
+}
+
+const sameBase = (a, b) => a.length === b.length && a.every((x, i) => x.key === b[i].key);
+
+// Someone else saved the letter: take their version in, keeping what this browser has changed since.
+async function pullPage() {
+  while (gesture) await sleep(100);
+  const remote = await S.store.readText(S.path);
+  if (!remote || remote.version === S.baseVersion) return;
+  const theirs = parseLetter(remote.text).blocks;
+  const before = baseOf(S.model.blocks);
+  // Without a starting point to compare against (a draft from before folders were shared), this browser's version stands.
+  if (!S.dirty || S.base) S.model.blocks = mergeBlocks(S.base || before, S.model.blocks, theirs);
+  S.baseVersion = remote.version;
+  S.base = baseOf(theirs);
+  const after = baseOf(S.model.blocks);
+  S.dirty = !sameBase(after, S.base);
+  if (sameBase(before, after)) return;
+  S.rev++;
+  S.undo = [];                                               // Undo must not take back someone else's work
+  if (S.sel.block && !blockById(S.sel.block)) S.sel = { block: null, tile: null };
+  else if (S.sel.tile && !selTile()) S.sel.tile = null;
+  render(true);
+  status();
+}
+
+// What the laptop knows beyond the files: how each picture was made, and which originals it keeps.
+const fromLaptop = ({ poster, ...source }) => ({ ...source, hasPoster: Boolean(poster), sent: true });
+function takeWork(work) {
+  if (!work) return false;
+  const before = JSON.stringify([S.meta, [...S.sources.keys()], [...S.sources.values()].map((x) => x.hasPoster)]);
+  for (const [path, entry] of Object.entries(work.meta)) if (!S.metaDirty.has(path)) S.meta[path] = entry;
+  for (const path of Object.keys(S.meta)) if (!(path in work.meta) && !S.metaDirty.has(path)) delete S.meta[path];
+  const known = new Set(work.sources.map((x) => x.id));
+  for (const source of work.sources) {
+    const mine = S.sources.get(source.id);
+    S.sources.set(source.id, { ...mine, ...fromLaptop(source), blob: mine?.blob, poster: mine?.poster });
+  }
+  for (const [id, source] of S.sources) if (!known.has(id) && source.sent) S.sources.delete(id);
+  return before !== JSON.stringify([S.meta, [...S.sources.keys()], [...S.sources.values()].map((x) => x.hasPoster)]);
+}
+
+// What this browser still held when it was last closed or lost the laptop: queue it to be sent.
+async function restoreShared(draft, pageExists) {
+  let found = 0;
+  for (const src of draft.sources || []) {
+    const blob = await idb.get(`src:${src.id}`);
+    if (blob) { S.sources.set(src.id, { ...S.sources.get(src.id), ...src, blob, sent: false }); found++; }
+  }
+  const dirtyMeta = draft.metaDirty || Object.keys(draft.meta || {}).filter((p) => !(p in S.meta));
+  for (const p of dirtyMeta) { if (draft.meta?.[p]) S.meta[p] = draft.meta[p]; else delete S.meta[p]; S.metaDirty.add(p); }
+  for (const p of draft.pending || []) {
+    const blob = await idb.get(`out:${draftKey()}:${p}`);
+    if (!blob) continue;
+    S.pending.set(p, blob);
+    if (draft.fresh ? draft.fresh.includes(p) : !S.published.has(p)) S.fresh.add(p);
+    found++;
+  }
+  for (const p of draft.deletes || []) if (S.published.has(p)) S.deletes.add(p);
+  if (draft.listedDirty ?? (draft.dirty && draft.listed !== S.listed)) { S.listed = draft.listed; S.listedDirty = true; }
+  if (draft.dirty) {
+    S.model.blocks = pageExists && draft.base ? mergeBlocks(draft.base, draft.blocks, S.model.blocks) : draft.blocks;
+    S.dirty = !S.base || !sameBase(baseOf(S.model.blocks), S.base);
+    if (S.dirty) found++;
+  }
+  if (found) toast('Work that had not reached the laptop is being sent now.');
+}
+
+// Originals go one at a time, apart from everything else: a long video must not hold up the letter.
+let sendingSources = false;
+async function sendSources() {
+  if (sendingSources || !shared()) return;
+  sendingSources = true;
+  try {
+    for (;;) {
+      const year = S.year;
+      const next = [...S.sources.values()].find((x) => x.blob && !x.sent && !x.failed);
+      if (!next) break;
+      try {
+        await S.store.putSource(year, next);
+        next.sent = true;
+        idb.del(`src:${next.id}`);
+        if (next.kind === 'video') {
+          const poster = await posterFor(next);
+          if (poster?.blob) await S.store.putPoster(year, next.id, poster.blob, poster.duration).catch(() => {});
+        }
+      } catch {
+        next.failed = true;
+        setTimeout(() => { next.failed = false; sendSources(); }, 8000);
+      }
+      saveDraft();
+      status();
+    }
+  } finally {
+    sendingSources = false;
+    status();
+  }
+}
+
+// Redraw after news from someone else; a burst of it (a hundred photos arriving) redraws once.
+let freshenTimer = null, freshenCanvas = false;
+function freshen(canvas) {
+  freshenCanvas ||= canvas;
+  freshenTimer ||= setTimeout(() => {
+    freshenTimer = null;
+    if (freshenCanvas && !gesture) render(true);
+    freshenCanvas = false;
+    status();
+    trayDraw?.();
+  }, 150);
+}
+
+function onShared(event) {
+  if (!S.path) return;
+  if (event.type === 'presence') {
+    if (event.gone) others.delete(event.by); else others.set(event.by, event.at);
+    return placeOthers();
+  }
+  if (event.type === 'file') {
+    if (event.path === S.path) { if (!event.gone) { sync.pull = true; kick(); } return; }
+    if (event.path === 'index.html') {
+      if (!S.listedDirty) S.store.readText('index.html').then((index) => { if (index) S.listed = isListed(index.text, S.year); }).catch(() => {});
+      return;
+    }
+    if (/^\d{4}letter\.html$/.test(event.path)) {
+      if (!event.gone && !S.letters.includes(event.path)) { S.letters = [...S.letters, event.path].sort().reverse(); fillPicker(); }
+      return;
+    }
+    if (!event.path.startsWith(`${S.picsDir}/`)) return;
+    if (event.gone) { S.published.delete(event.path); S.store.versions.delete(event.path); }
+    else { S.published.set(event.path, event.size); S.store.versions.set(event.path, event.version); }
+    if (!S.pending.has(event.path)) dropUrl(event.path);
+    freshen(usedPaths().has(event.path));
+  } else if (event.type === 'meta' && event.year === S.year) {
+    if (S.metaDirty.has(event.path)) return;
+    if (event.entry) S.meta[event.path] = event.entry; else delete S.meta[event.path];
+    freshen(false);
+  } else if (event.type === 'source' && event.year === S.year) {
+    if (event.gone) S.sources.delete(event.id);
+    else {
+      const mine = S.sources.get(event.source.id);
+      const was = mine?.hasPoster;
+      S.sources.set(event.source.id, { ...mine, ...fromLaptop(event.source), blob: mine?.blob, poster: mine?.blob || was === Boolean(event.source.poster) ? mine?.poster : undefined });
+    }
+    freshen(false);
+  }
+}
+
+// Read everything again: after the line to the laptop was down, and now and then in case files were
+// changed there by hand (a git pull, say).
+async function resync() {
+  if (!S.path || !shared()) return;
+  const path = S.path;
+  try {
+    const [pics, work] = await Promise.all([S.store.list(S.picsDir), S.store.work(S.year)]);
+    if (S.path !== path) return;
+    const now = new Map(pics.map((f) => [f.path, f.size]));
+    let news = false;
+    for (const p of S.published.keys()) if (!now.has(p)) { S.published.delete(p); S.store.versions.delete(p); if (!S.pending.has(p)) dropUrl(p); news = true; }
+    for (const [p, size] of now) {
+      if (S.published.get(p) === size) continue;
+      if (!S.pending.has(p)) dropUrl(p);
+      S.published.set(p, size);
+      news = true;
+    }
+    if (takeWork(work)) news = true;
+    sync.pull = true;
+    kick();
+    sendSources();
+    if (news) freshen(true);
+  } catch { /* the laptop is away; the next round tries again */ }
+}
+
+// ---------------------------------------------------------------- who else is here
+//
+// Each browser says which block (and which photo, and where in the text) it is working on; the
+// others draw that as a coloured frame with a name, so two people do not work on the same spot.
+
+const others = new Map();   // browser → { name, colour, letter, at, hash, tile, offset }
+const hashOf = (text) => { let n = 5381; for (let i = 0; i < text.length; i++) n = ((n * 33) ^ text.charCodeAt(i)) >>> 0; return n.toString(36); };
+const deviceName = () => {
+  const ua = navigator.userAgent;
+  return /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android phone' : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows PC' : 'Laptop';
+};
+const myName = () => localStorage.getItem('letter-editor:name') || deviceName();
+
+// Characters from the start of a paragraph to a point in it; a line break counts as one.
+function caretOffset(root, node, offset) {
+  let n = 0, done = false;
+  const walk = (el) => {
+    for (let i = 0; !done; i++) {
+      if (el === node && i === offset) { done = true; return; }
+      const child = el.childNodes[i];
+      if (!child) return;
+      if (child === node && child.nodeType === 3) { n += offset; done = true; return; }
+      if (child.nodeType === 3) n += child.nodeValue.length;
+      else if (child.nodeName === 'BR') n += 1;
+      else walk(child);
+    }
+  };
+  walk(root);
+  return n;
+}
+// The other way: the place in a paragraph that many characters in, as [node, offset].
+function caretPoint(root, target) {
+  let n = 0, found = null;
+  const walk = (el) => {
+    for (let i = 0; i < el.childNodes.length && !found; i++) {
+      const child = el.childNodes[i];
+      if (child.nodeType === 3) {
+        if (n + child.nodeValue.length >= target) { found = [child, target - n]; return; }
+        n += child.nodeValue.length;
+      } else if (child.nodeName === 'BR') {
+        if (n >= target) { found = [el, i]; return; }
+        n += 1;
+      } else walk(child);
+    }
+  };
+  walk(root);
+  return found || [root, root.childNodes.length];
+}
+
+let announceTimer = null, announced = '';
+function announce() {
+  if (!shared() || !S.path) return;
+  announceTimer ||= setTimeout(() => {
+    announceTimer = null;
+    const d = doc(), b = selBlock();
+    const at = { name: myName(), letter: S.path, at: -1 };
+    if (b) {
+      at.at = blockIndex(b.id);
+      at.hash = hashOf(blockKey(b));
+      if (b.tiles && S.sel.tile) at.tile = b.tiles.findIndex((t) => t.id === S.sel.tile);
+      const p = b.type === 'p' && d.querySelector(`[data-block="${b.id}"]`), sel = d.getSelection();
+      if (p && d.activeElement === p && sel.rangeCount && p.contains(sel.focusNode)) at.offset = caretOffset(p, sel.focusNode, sel.focusOffset);
+    }
+    const text = JSON.stringify(at);
+    if (text === announced) return;
+    announced = text;
+    S.store.announce(at);
+  }, 120);
+}
+
+function placeOthers() {
+  const d = doc(), layer = d?.getElementById('ed-others');
+  if (!layer) return;
+  const marks = [];
+  const view = d.defaultView;
+  for (const [by, who] of others) {
+    if (who.letter !== S.path || who.at < 0) continue;
+    // Their block, found by what it says (their copy and this one may differ by a block or two), else by position.
+    const same = S.model.blocks.map((b, i) => [b, i]).filter(([b]) => hashOf(blockKey(b)) === who.hash).sort((x, y) => Math.abs(x[1] - who.at) - Math.abs(y[1] - who.at))[0];
+    const block = same ? same[0] : S.model.blocks[who.at];
+    let el = block && d.querySelector(`[data-block="${block.id}"]`);
+    if (!el) continue;
+    if (who.tile >= 0 && block.tiles?.[who.tile]) el = d.querySelector(`[data-tile="${block.tiles[who.tile].id}"]`) || el;
+    const colour = `hsl(${parseInt(by, 36) % 360} 75% 42%)`;
+    const box = el.getBoundingClientRect();
+    const frameBox = h('div.ed-other', { style: `left:${box.left + view.scrollX - 4}px; top:${box.top + view.scrollY - 4}px; width:${box.width + 8}px; height:${box.height + 8}px; --who:${colour}` },
+      h('span', {}, who.name || 'Someone'));
+    marks.push(frameBox);
+    if (who.offset != null && block.type === 'p') {
+      try {
+        const [node, offset] = caretPoint(el, who.offset);
+        const range = d.createRange();
+        range.setStart(node, offset);
+        range.collapse(true);
+        const spot = range.getClientRects()[0] || (node.nodeType === 1 && node.childNodes[offset]?.getBoundingClientRect?.()) || null;
+        if (spot) marks.push(h('div.ed-other-caret', { style: `left:${spot.left + view.scrollX - 1}px; top:${spot.top + view.scrollY}px; height:${spot.height || 18}px; --who:${colour}` }));
+      } catch { /* their text is longer than this copy's for a moment */ }
+    }
+  }
+  layer.replaceChildren(...marks.map((m) => d.importNode(m, true)));
+}
+
+function listenShared() {
+  let opened = false;
+  S.store.listen(onShared, () => { announced = ''; announce(); if (opened) resync(); opened = true; });
+  setInterval(() => { if (document.visibilityState === 'visible') resync(); }, 30000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') resync(); });
 }
 
 // ---------------------------------------------------------------- start
@@ -1115,4 +1664,4 @@ async function start() {
 start();
 
 // Handles for the browser checks.
-window.letterEditor = { S, importFiles, placeAsset, save, render, pageWeight };
+window.letterEditor = { S, importFiles, placeAsset, save, render, pageWeight, blobFor, sync, unsent, others };

@@ -204,3 +204,70 @@ export const isListed = (indexHtml, year) => indexHtml.includes(`href="${year}le
 
 // Which column class fits a row of n pictures.
 export const classFor = (n) => (n <= 3 ? 'col3' : n === 4 ? 'col4' : 'col5');
+
+// ---------------------------------------------------------------- several people, one letter
+//
+// When the editor runs from a shared folder, two people can change the letter at once. Their
+// changes are combined block by block: base is the letter both started from, local is this
+// browser's version, remote is the one just saved by someone else.
+
+// What a block looks like on the page; two blocks with the same key are the same block.
+export const blockKey = (b) => (b.type === 'row' && !b.tiles.length ? 'row:empty' : blockHtml(b));
+
+// The letter as last agreed with the folder: enough of it to tell later who changed what.
+export const baseOf = (blocks) => blocks.filter((b) => b.type !== 'row' || b.tiles.length)
+  .map((b) => ({ key: blockKey(b), tiles: b.type === 'row' ? b.tiles.map(tileHtml) : null }));
+
+// Pairs [i, j] of matching entries, in order, covering as many entries as possible.
+function matches(a, b) {
+  const n = a.length, m = b.length;
+  const len = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) len[i][j] = a[i] === b[j] ? len[i + 1][j + 1] + 1 : Math.max(len[i + 1][j], len[i][j + 1]);
+  const out = [];
+  for (let i = 0, j = 0; i < n && j < m;) {
+    if (a[i] === b[j]) { out.push([i, j]); i++; j++; } else if (len[i + 1][j] >= len[i][j + 1]) i++; else j++;
+  }
+  return out;
+}
+
+// base: keys. local, remote: items, with key(item) giving their keys. settle(baseKeys, localItems,
+// remoteItems) decides a stretch both sides changed. Unchanged items come back as the local objects.
+function merge3(base, local, remote, key, settle) {
+  const lk = local.map(key), rk = remote.map(key);
+  const inLocal = new Map(matches(base, lk)), inRemote = new Map(matches(base, rk));
+  const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+  const out = [];
+  let b = 0, l = 0, r = 0;
+  for (;;) {
+    let i = b;
+    while (i < base.length && !(inLocal.has(i) && inRemote.has(i))) i++;      // the next entry nobody touched
+    const le = i < base.length ? inLocal.get(i) : local.length, re = i < base.length ? inRemote.get(i) : remote.length;
+    const was = base.slice(b, i), mine = local.slice(l, le), theirs = remote.slice(r, re);
+    const mk = lk.slice(l, le), tk = rk.slice(r, re);
+    if (same(mk, was)) out.push(...theirs);
+    else if (same(tk, was) || same(mk, tk)) out.push(...mine);
+    else out.push(...settle(was, mine, theirs));
+    if (i >= base.length) return out;
+    out.push(local[le]);
+    b = i + 1; l = le + 1; r = re + 1;
+  }
+}
+
+// Both sides changed the same stretch: keep this browser's version, and add whatever the other side
+// has that is in neither it nor the starting point, so nobody's words or pictures are dropped.
+const keepBoth = (key) => (was, mine, theirs) => {
+  const known = new Set([...was, ...mine.map(key)]);
+  return [...mine, ...theirs.filter((item) => !known.has(key(item)))];
+};
+
+export function mergeBlocks(base, local, remote) {
+  const baseKeys = base.map((b) => b.key);
+  return merge3(baseKeys, local, remote, blockKey, (was, mine, theirs) => {
+    // One photo row that both changed (each added a picture, say): combine it picture by picture.
+    const start = was.length === 1 ? base.find((b) => b.key === was[0]) : null;
+    if (start?.tiles && mine.length === 1 && theirs.length === 1 && mine[0].type === 'row' && theirs[0].type === 'row') {
+      return [{ ...mine[0], tiles: merge3(start.tiles, mine[0].tiles, theirs[0].tiles, tileHtml, keepBoth(tileHtml)) }];
+    }
+    return keepBoth(blockKey)(was, mine, theirs);
+  });
+}

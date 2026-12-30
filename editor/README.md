@@ -25,9 +25,11 @@ It is plain static files: GitHub Pages serves it next to the site, at `/editor/`
 - The header shows what the letter weighs as it stands ("Page 2.4 MB"): the page, its style sheet and every
   picture and clip placed in it. It changes as you work, before anything is saved. Tap it for the list,
   largest first, and tap an entry to edit it; earlier letters are shown for comparison.
-- **Save** writes the page, its pictures and (when you tick it under ⋯) the home-page link as one commit
-  to the repository. The site updates about a minute later.
-- Unsaved work is kept in the browser, so a reload or a lost connection does not lose it.
+- On the site, **Save** writes the page, its pictures and (when you tick it under ⋯) the home-page link as
+  one commit to the repository; the site updates about a minute later. Run from a laptop, everything is
+  saved as you go and shared live between everyone using it (see below).
+- Work not saved yet is kept in the browser, so a reload or a lost connection does not lose it. Switching
+  to another letter and back keeps it too.
 
 The letter's HTML file is the only saved form of a letter. Old letters open too.
 
@@ -40,14 +42,36 @@ Save commits straight to the repository; the site updates about a minute later.
 
     node editor/serve.js          # then open http://localhost:8026/editor/
 
-Save writes the page and its pictures into the folder and stops there. The header shows how many files
-are waiting, and ⋯ → Publish shows the commands. You publish by hand:
+There is no Save button here. Every change is written into the folder as it is made: pictures the moment
+they are added or edited, the page a moment after each change. The header says "Saving…" and then
+"Saved". It stops there: the header shows how many files are waiting, and ⋯ → Publish shows the commands.
+You publish by hand:
 
     git add -A
     git commit -m "2026 letter"
     git push
 
-`node editor/serve.js --lan` also lets a phone on the same network use the laptop's copy.
+`node editor/serve.js --lan` also lets phones on the same network use the laptop's copy.
+
+### Several people at once
+
+Everyone who opens the editor from the same laptop works on the same letter, in the same folder:
+
+- What one person types, adds, crops, moves or deletes shows on everyone else's screen within a second,
+  without reloading. A photo added on one phone is in everyone's "Photos and clips" at once.
+- Each person sees where the others are working: a frame in their colour with their name, and their text
+  cursor. The name is the kind of device ("iPhone", "Laptop") until it is changed under ⋯ → Your name here.
+- Two people changing different paragraphs or rows at the same moment both keep their changes. Two people
+  adding to the same photo row both keep their photos. If two people change the *same paragraph* at the
+  same moment, both versions are kept one after the other, so no words are lost; delete the one not wanted.
+- Undo steps back through your own changes. It is emptied whenever someone else's change arrives, so it
+  can never take back their work.
+- The originals of photos and videos are sent to the laptop too (after the pictures themselves, one at a
+  time), so anyone can crop a photo again from the full picture or cut a new clip from a video someone
+  else added. They are kept in `editor/.work/`, which git ignores: they are never published.
+- If the laptop cannot be reached, the header says "Not saved yet" and the editor keeps trying. The work
+  is kept in the browser meanwhile and is sent when the laptop is back, even after a reload.
+- Switching to another letter (to look something up in last year's) and back loses nothing.
 
 It needs Node 18 or newer and nothing else. On a new laptop (Ubuntu or macOS) this installs it:
 

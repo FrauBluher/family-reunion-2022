@@ -27,3 +27,13 @@ p[data-block]:empty::before { content: 'Write here…'; color: #9a9a9a; }
 }
 .ed-raw { min-height: 1em; cursor: pointer; }
 .ed-raw:empty::before, .ed-raw.ed-blank::before { content: '⏎ line break'; color: #9a9a9a; font-size: 12px; }
+
+/* Where someone else is working: a frame in their colour with their name, and their text cursor. */
+#ed-others { position: absolute; left: 0; top: 0; width: 0; height: 0; pointer-events: none; }
+.ed-other { position: absolute; box-sizing: border-box; border: 2px solid var(--who); border-radius: 4px; pointer-events: none; }
+.ed-other span {
+  position: absolute; right: -2px; bottom: 100%; padding: 1px 6px; border-radius: 4px 4px 0 0;
+  background: var(--who); color: #fff; font: 600 11px/1.4 system-ui, sans-serif; white-space: nowrap;
+}
+.ed-other-caret { position: absolute; width: 2px; background: var(--who); pointer-events: none; animation: ed-blink 1.1s steps(1) infinite; }
+@keyframes ed-blink { 50% { opacity: .25; } }

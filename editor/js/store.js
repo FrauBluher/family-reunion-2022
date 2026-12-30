@@ -94,14 +94,22 @@ export class GitHubStore {
 export class LocalStore {
   kind = 'local';
   ready = true;
+  // The folder is shared: everything is written to it as it is done, and every browser that has
+  // the editor open from the same computer is told. me tells this browser's own changes apart.
+  shared = true;
+  me = Math.random().toString(36).slice(2, 10);
+  versions = new Map();   // path → version, so a picture someone changed is fetched again
   constructor(info) { this.info = info; }
-  get label() { return `folder “${this.info.root}” on this computer`; }
+  get label() { return `folder “${this.info.root}” on ${this.onThisComputer ? 'this computer' : 'the laptop'}`; }
+  get onThisComputer() { return /^(localhost|127\.|\[::1\])/.test(location.host); }
 
   async check() { return this.info; }
 
   async list(dir) {
     const res = await fetch(`/api/list?dir=${encodeURIComponent(dir)}`, { cache: 'no-store' });
-    return res.ok ? res.json() : [];
+    const files = res.ok ? await res.json() : [];
+    for (const f of files) this.versions.set(f.path, f.version);
+    return files;
   }
 
   async readText(path) {
@@ -115,16 +123,66 @@ export class LocalStore {
     return res.ok ? res.headers.get('X-Version') : null;
   }
 
+  async send(method, url, body, type) {
+    let res;
+    try {
+      res = await fetch(`${url}${url.includes('?') ? '&' : '?'}by=${this.me}`, { method, body, headers: type ? { 'Content-Type': type } : undefined });
+    } catch { throw new Error('The laptop could not be reached.'); }
+    if (res.status === 409) throw Object.assign(new Error('Someone else saved first.'), { conflict: true });
+    if (!res.ok) throw new Error(`The laptop said ${res.status}: ${await res.text()}`);
+    return res.json();
+  }
+
+  // Write one file. base: the version last seen, to be refused (err.conflict) if someone else has
+  // saved since; null for a file that should not exist yet; leave out to write regardless.
+  async write(path, data, base) {
+    const blob = typeof data === 'string' ? new Blob([data], { type: 'text/html' }) : data;
+    const out = await this.send('PUT', `/api/file?path=${encodeURIComponent(path)}${base === undefined ? '' : `&base=${encodeURIComponent(base || '')}`}`, blob);
+    this.versions.set(path, out.version);
+    return out;
+  }
+  async remove(path) {
+    await this.send('DELETE', `/api/file?path=${encodeURIComponent(path)}`);
+    this.versions.delete(path);
+  }
+
+  // Originals and how each picture was made, kept beside the site for everyone working on it.
+  async work(year) {
+    const res = await fetch(`/api/work?year=${year}`, { cache: 'no-store' });
+    return res.ok ? res.json() : { meta: {}, sources: [] };
+  }
+  putMeta(year, path, entry) {
+    const url = `/api/work/meta?year=${year}&path=${encodeURIComponent(path)}`;
+    return entry ? this.send('PUT', url, JSON.stringify(entry), 'application/json') : this.send('DELETE', url);
+  }
+  putSource(year, source) {
+    return this.send('PUT', `/api/work/source?year=${year}&id=${source.id}&kind=${source.kind}&name=${encodeURIComponent(source.name)}`, source.blob, source.blob.type || 'application/octet-stream');
+  }
+  removeSource(year, id) { return this.send('DELETE', `/api/work/source?year=${year}&id=${id}`); }
+  sourceUrl(year, id) { return `/api/work/source?year=${year}&id=${id}`; }
+  putPoster(year, id, blob, seconds = 0) { return this.send('PUT', `/api/work/poster?year=${year}&id=${id}&seconds=${Math.round(seconds * 10) / 10}`, blob, 'image/jpeg'); }
+  posterUrl(year, id) { return `/api/work/poster?year=${year}&id=${id}`; }
+
+  // Hear of every change made through the laptop. onOpen runs each time the line (re)opens: what
+  // was missed while it was down has to be read afresh.
+  listen(onEvent, onOpen) {
+    const events = new EventSource(`/api/events?by=${this.me}`);
+    events.onopen = onOpen;
+    events.onmessage = (e) => { const event = JSON.parse(e.data); if (event.by !== this.me) onEvent(event); };
+    return events;
+  }
+
+  // Say where this browser is working, for the others to see.
+  announce(at) { return this.send('POST', '/api/presence', JSON.stringify(at), 'application/json').catch(() => {}); }
+
   async commit({ files = [], deletes = [], onProgress = () => {} }) {
     const versions = {};
     let done = 0;
     for (const f of files) {
       onProgress(done++, files.length, f.path);
-      const res = await fetch(`/api/file?path=${encodeURIComponent(f.path)}`, { method: 'PUT', body: toBlob(f) });
-      if (!res.ok) throw new Error(`Could not write ${f.path}: ${await res.text()}`);
-      versions[f.path] = (await res.json()).version;
+      versions[f.path] = (await this.write(f.path, toBlob(f))).version;
     }
-    for (const path of deletes) await fetch(`/api/file?path=${encodeURIComponent(path)}`, { method: 'DELETE' });
+    for (const path of deletes) await this.remove(path);
     onProgress(files.length, files.length, '');
     return { versions };
   }
@@ -134,7 +192,10 @@ export class LocalStore {
     try { return await (await fetch('/api/git', { cache: 'no-store' })).json(); } catch { return null; }
   }
 
-  url(path) { return new URL(`/${path}`, location.href).href; }
+  url(path) {
+    const v = this.versions.get(path);
+    return new URL(`/${path}${v ? `?v=${v}` : ''}`, location.href).href;
+  }
   fallbackUrl() { return null; }
 }
 

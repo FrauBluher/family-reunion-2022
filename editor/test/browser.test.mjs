@@ -69,7 +69,7 @@ function copySite() {
   const copy = (from, to) => {
     fs.mkdirSync(to);
     for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
-      if (entry.name.startsWith('work-') || entry.name === 'node_modules') continue;
+      if (entry.name.startsWith('work-') || entry.name === 'node_modules' || entry.name === '.work') continue;
       if (entry.isDirectory()) copy(path.join(from, entry.name), path.join(to, entry.name));
       else fs.copyFileSync(path.join(from, entry.name), path.join(to, entry.name));
     }
@@ -118,6 +118,7 @@ function makeMedia() {
 function startEditor(port) {
   const child = spawn(process.execPath, [path.join(site, 'editor', 'serve.js'), '--port', String(port)], { stdio: 'ignore' });
   children.push(child);
+  return child;
 }
 // The site as GitHub Pages serves it: files only, no local saving.
 function startPlain(port) {
@@ -193,11 +194,17 @@ async function shot(name) {
 const blocks = () => js(`return top.letterEditor.S.model.blocks.map((b) => b.type === 'row'
   ? { type: 'row', tiles: b.tiles.map((t) => ({ src: t.src, cls: t.cls, pos: t.pos, zoom: t.zoom })) } : { type: b.type, html: b.html });`);
 const weight = () => js(`const w = top.letterEditor.pageWeight(); return { ...w, shown: top.document.getElementById('weight').textContent, media: w.media.map((m) => [m.path, m.size]) };`);
+// How many pictures and clips the editor knows of, sent or not.
+const pictures = () => js(`const S = top.letterEditor.S; return new Set([...S.pending.keys(), ...S.published.keys()]).size;`);
+// Everything has reached the folder.
+const settled = (label = 'everything to reach the folder', ms = 60000) => until(() => js(`const E = top.letterEditor; return !E.unsent() && !E.sync.running && !E.sync.timer && top.document.getElementById('state').textContent === 'Saved';`), label, ms);
 const state = () => js(`return top.document.getElementById('state').textContent;`);
 // The title of the sheet on top; sheets can stack.
 const sheetTitle = () => js(`const d = [...top.document.querySelectorAll('dialog[open]')].pop(); return d ? d.querySelector('h2').textContent : '';`);
 const typeKeys = (text) => wd('POST', '/actions', { actions: [{ type: 'key', id: 'keys', actions: [...text].flatMap((value) => [{ type: 'keyDown', value }, { type: 'keyUp', value }]) }] });
-const pendingSize = (p) => jsAsync(`const b = top.letterEditor.S.pending.get(arguments[0]); if (!b) return null;
+// A picture as the editor has it now, whether still on its way to the folder or already there.
+const pendingSize = (p) => jsAsync(`const E = top.letterEditor; if (!E.S.pending.has(arguments[0]) && !E.S.published.has(arguments[0])) return null;
+  const b = await E.blobFor(arguments[0]);
   if (b.type.startsWith('video/')) return [0, 0, b.type, b.size];
   const bmp = await createImageBitmap(b); return [bmp.width, bmp.height, b.type, b.size];`, p);
 // The line under a preview, such as "Saves as 600 × 600 pixels · 41 KB".
@@ -212,7 +219,7 @@ const kilobytes = (text) => { const m = /· ([\d.]+) (KB|MB)$/.exec(text.split('
 
 async function clipVideo(file, name, asVideo) {
   const kind = path.extname(file).slice(1);
-  const waiting = await js(`return top.letterEditor.S.pending.size;`);
+  const waiting = await pictures();
   await click(await css('#media'));
   await until(async () => (await sheetTitle()) === 'Photos and clips', 'the photo tray to open');
   await type(await css('dialog[open] input[type=file]'), file);
@@ -248,14 +255,104 @@ async function clipVideo(file, name, asVideo) {
     check(kilobytes(few) < kilobytes(full), 'fewer colours make a smaller GIF, shown before it is used', `${full}  →  ${few}`);
   }
   await shot(`clip-${kind}-result`);
-  check(await js(`return top.letterEditor.S.pending.size;`) === waiting, 'nothing is added to the letter until the preview is accepted');
+  check(await pictures() === waiting, 'nothing is added to the letter until the preview is accepted');
   await click(await button('//dialog[@open]', 'Use clip'));
   await until(async () => (await sheetTitle()) === 'Photos and clips', 'the clip to be placed');
   await click(await button('//dialog[@open]', 'Done'));
   const out = `2026pics/${name}.${ext}`;
   const size = await pendingSize(out);
-  check(!!size && size[2] === (ext === 'gif' ? 'image/gif' : `video/${ext}`), `the ${ext} clip is waiting to be saved`, JSON.stringify(size));
+  check(!!size && size[2] === (ext === 'gif' ? 'image/gif' : `video/${ext}`), `the ${ext} clip is made and kept`, JSON.stringify(size));
   return out;
+}
+
+// Two people at once: a second window on the same letter, as a second phone would be.
+async function together(url, jpg) {
+  const first = await wd('GET', '/window');
+  const second = (await wd('POST', '/window/new', { type: 'tab' })).handle;
+  const use = (handle) => wd('POST', '/window', { handle });
+  const pageOnDisk = () => fs.readFileSync(path.join(site, '2026letter.html'), 'utf8');
+  const texts = async () => (await blocks()).filter((b) => b.type === 'p').map((b) => b.html);
+  const typeInto = async (nth, text) => {
+    await frame('#canvas');
+    const p = await css(`#content p[data-block]:nth-of-type(${nth})`);
+    await click(p);
+    await press(KEY.end);
+    await typeKeys(text);
+    await frame(null);
+  };
+  await use(second);
+  await wd('POST', '/url', { url });
+  await until(async () => (await state()) === 'Saved', 'the second window to load the letter');
+  const startCount = (await blocks()).length;
+
+  // One writes; the other sees it without doing anything.
+  await use(first);
+  await typeInto(2, ' From the first window.');
+  await use(second);
+  await until(async () => (await texts()).some((t) => t.includes('From the first window.')), 'the second window to show what the first one typed');
+  check(true, 'words typed in one window appear in the other by themselves');
+
+  // The other sees where the first one is working.
+  const other = await until(() => js(`const f = document.querySelector('#canvas').contentDocument, o = f.querySelector('.ed-other'), p = f.querySelector('#content p[data-block]:nth-of-type(2)');
+    if (!o || !p) return null; const a = o.getBoundingClientRect(), b = p.getBoundingClientRect();
+    return { name: o.textContent, near: Math.abs(a.top - b.top) < 12 && Math.abs(a.left - b.left) < 12, caret: !!f.querySelector('.ed-other-caret') };`), 'the first window’s place to show in the second');
+  check(other.name.length > 0 && other.near && other.caret, 'the second window shows a named frame and a cursor where the first one is typing', JSON.stringify(other));
+  await shot('together');
+
+  // Both write at nearly the same time, in different paragraphs: both are kept, in both windows and on disk.
+  await typeInto(3, ' From the second.');
+  await use(first);
+  await typeInto(2, ' Again from the first.');
+  await settled('the first window to settle');
+  await use(second);
+  await settled('the second window to settle');
+  const disk = pageOnDisk();
+  const b2 = await texts();
+  await use(first);
+  await settled('the first window to settle again');
+  const b1 = await texts();
+  check(disk.includes('Again from the first.') && disk.includes('From the second.') && same(b1, b2) && b1.length === b2.length, 'writing in two windows at once keeps both people’s words everywhere', JSON.stringify({ b1, b2 }));
+
+  // A photo placed in one window shows up in the other, and so does its being taken out of the tray.
+  await click(await css('#media'));
+  await until(async () => (await sheetTitle()) === 'Photos and clips', 'the photo tray to open');
+  await click(await css('dialog[open] .tray-item button.thumb'));
+  await click(await button('//dialog[@open]', 'Done'));
+  await settled('the placed photo to be saved');
+  await use(second);
+  await until(async () => (await blocks()).some((b) => b.type === 'row' && b.tiles.some((t) => t.src === jpg)), 'the photo placed in the first window to show in the second');
+  check(await js(`const i = [...document.querySelector('#canvas').contentDocument.querySelectorAll('[data-tile] img')].find((x) => x.getAttribute('src').includes(arguments[0])); return !!i;`, jpg.split('/').pop()), 'a photo placed in one window appears in the other');
+
+  // A new photo added in the second window reaches the first one's tray while it is open.
+  await use(first);
+  await click(await css('#media'));
+  await until(async () => (await sheetTitle()) === 'Photos and clips', 'the photo tray to open');
+  const had = await js(`return document.querySelectorAll('dialog[open] .tray-item').length;`);
+  await use(second);
+  await jsAsync(`const blob = await top.letterEditor.blobFor(arguments[0]); await top.letterEditor.importFiles([new File([blob], 'from_second.jpg', { type: 'image/jpeg' })], false);`, jpg);
+  await settled('the new photo to reach the folder');
+  check(fs.existsSync(path.join(site, '2026pics/from_second.jpg')), 'a photo added in one window is in the folder without pressing anything');
+  await use(first);
+  await until(() => js(`return document.querySelectorAll('dialog[open] .tray-item').length === arguments[0] + 1 && [...document.querySelectorAll('dialog[open] .tray-item small')].some((x) => x.textContent.startsWith('from_second.jpg'));`, had), 'the new photo to appear in the first window’s open tray');
+  check(true, 'it appears in the other window’s open tray by itself');
+  await until(() => js(`const E = top.letterEditor, m = E.S.meta['2026pics/from_second.jpg']; return !!m && E.S.sources.has(m.sourceId);`), 'the original of that photo to be known to the first window', 30000);
+  check(true, 'its original is kept on the laptop, so the other window can crop it again from the full picture');
+  await click(await button('//dialog[@open]', 'Done'));
+
+  // Looking at another letter and coming back keeps what was being written.
+  await typeInto(2, ' Kept while away.');
+  await js(`const s = document.getElementById('letter'); s.value = '2025letter.html'; s.dispatchEvent(new Event('change', { bubbles: true }));`);
+  await until(async () => (await js(`return top.letterEditor.S.path;`)) === '2025letter.html' && (await state()) === 'Saved', 'the 2025 letter to open');
+  const old = fs.readFileSync(path.join(site, '2025letter.html'), 'utf8');
+  await js(`const s = document.getElementById('letter'); s.value = '2026letter.html'; s.dispatchEvent(new Event('change', { bubbles: true }));`);
+  await until(async () => (await js(`return top.letterEditor.S.path;`)) === '2026letter.html' && (await state()) === 'Saved', 'the 2026 letter to open again');
+  check((await texts()).some((t) => t.includes('Kept while away.')) && pageOnDisk().includes('Kept while away.'), 'going to an older letter and back keeps what was being written');
+  check(fs.readFileSync(path.join(site, '2025letter.html'), 'utf8') === old && old === fs.readFileSync(path.join(repo, '2025letter.html'), 'utf8'), 'only looking at an older letter does not rewrite it');
+  check((await blocks()).length >= startCount, 'nothing went missing along the way');
+
+  await use(second);
+  await wd('DELETE', '/window');
+  await use(first);
 }
 
 async function run() {
@@ -263,7 +360,7 @@ async function run() {
   copySite();
   const media = makeMedia();
   const port = await freePort(), plainPort = await freePort();
-  startEditor(port);
+  let editor = startEditor(port);
   startPlain(plainPort);
   const url = `http://localhost:${port}/editor/`;
   await until(async () => (await fetch(`http://localhost:${port}/api/ping`)).ok, 'editor/serve.js to start');
@@ -417,7 +514,7 @@ async function run() {
   check(await js(`const i = document.querySelector('dialog[open] .result img'); return i.naturalWidth === 1000 && i.naturalHeight === 1000;`), 'the result is shown at actual size before it is used', line);
   await click(await button('//dialog[@open]', 'Use photo'));
   await until(async () => (await sheetTitle()) === '', 'the crop to finish');
-  size = await pendingSize(jpg);
+  size = await until(async () => { const now = await pendingSize(jpg); return now && now[0] === 1000 && now; }, 'the cropped photo to replace the first one').catch(() => pendingSize(jpg));
   check(size && size[0] === 1000 && size[1] === 1000, 'a square crop gives a square picture', JSON.stringify(size));
   const squareBytes = size[3];
 
@@ -456,7 +553,7 @@ async function run() {
   // --- a video waiting in the tray shows a still from it, not just its name
   const firstClip = media.clips.webm || (playsMp4 && media.clips.mp4);
   if (firstClip) {
-    const waitingBefore = await js(`return top.letterEditor.S.pending.size;`);
+    const waitingBefore = await pictures();
     await click(await css('#media'));
     await until(async () => (await sheetTitle()) === 'Photos and clips', 'the photo tray to open');
     await type(await css('dialog[open] input[type=file]'), firstClip);
@@ -468,7 +565,7 @@ async function run() {
     check(still.size[0] === 320 && still.size[1] === 240 && still.shown > 60 && still.badge === '▶ 0:02', 'a video waiting in the tray shows a still from it and its length', JSON.stringify(still));
     await shot('tray-video');
     await click(await css('dialog[open] .tray-item.video .mini.del'));
-    check(await js(`return !document.querySelector('dialog[open] .tray-item.video') && top.letterEditor.S.pending.size === arguments[0];`, waitingBefore), 'deleting the waiting video takes it out and leaves the letter alone');
+    check(await js(`return !document.querySelector('dialog[open] .tray-item.video');`) && await pictures() === waitingBefore, 'deleting the waiting video takes it out and leaves the letter alone');
     await click(await button('//dialog[@open]', 'Done'));
   }
 
@@ -489,15 +586,15 @@ async function run() {
 
   // --- save, and what lands in the folder
   const before = await blocks();
-  await click(await css('#save'));
-  await until(async () => (await state()) === 'Saved', 'Save to finish', 60000);
+  check(await js(`return document.getElementById('save').hidden;`), 'there is no Save button to forget: a shared folder is saved to as you go');
+  await settled();
   const page = fs.readFileSync(path.join(site, '2026letter.html'), 'utf8');
-  check(page.includes('<p>A line of the test letter</p>') && page.includes(`src="${jpg}"`), 'Save writes the letter page into the folder');
+  check(page.includes('<p>A line of the test letter</p>') && page.includes(`src="${jpg}"`), 'the letter page is written into the folder without anyone pressing Save');
   check(page.includes('<meta name="robots" content="noindex, nofollow'), 'the saved page asks crawlers to stay away');
   const saved = fs.readFileSync(path.join(site, jpg));
   check(!saved.includes('Exif') && !saved.includes(SECRET), 'the saved photo carries no camera metadata or location');
   const onDisk = Buffer.byteLength(page) + fs.statSync(path.join(site, 'letters.css')).size + [jpg, ...clips].reduce((n, f) => n + fs.statSync(path.join(site, f)).size, 0);
-  check(heft.total === onDisk && (await weight()).total === onDisk, 'the weight shown before saving is exactly what landed in the folder', `${heft.total} shown, ${onDisk} on disk`);
+  check(heft.total === onDisk && (await weight()).total === onDisk, 'the weight shown is exactly what landed in the folder', `${heft.total} shown, ${onDisk} on disk`);
   const savedSize = probe(path.join(site, jpg));
   check(savedSize.width === 600 && savedSize.height === 600, 'the saved photo is the cropped, resized one', JSON.stringify(savedSize));
   for (const clip of clips) {
@@ -530,16 +627,51 @@ async function run() {
     check(r.stable && r.imgs[0] === r.imgs[1] && r.paras[0] === r.paras[1] && r.links[0] === r.links[1], `the ${year} letter opens and saves with every paragraph, photo and link kept`, JSON.stringify(r));
   }
 
-  // --- unsaved work survives a reload
+  // --- a change is in the folder at once, and is still there after a reload
   await frame('#canvas');
   await click(await css('[data-tile] img'));
   await frame(null);
   await click(await button('//nav[@id="bar"]', 'Take out'));
-  check((await state()) === 'Unsaved changes', 'taking a photo out marks the letter as changed');
-  await sleep(700);
+  await settled('the photo taken out to be saved');
+  check(!fs.readFileSync(path.join(site, '2026letter.html'), 'utf8').includes(`src="${jpg}"`) && fs.existsSync(path.join(site, jpg)), 'taking a photo out is saved at once; the picture itself stays, back in the tray');
   await wd('POST', '/url', { url });
-  await until(async () => (await state()) === 'Unsaved changes', 'the unsaved change to come back after a reload');
-  check((await blocks()).find((b) => b.type === 'row').tiles.length === clips.length, 'unsaved work is restored after a reload');
+  await until(async () => (await state()) === 'Saved', 'the letter to load again');
+  check((await blocks()).find((b) => b.type === 'row').tiles.length === clips.length, 'the change is still there after a reload');
+
+  await together(url, jpg);
+
+  // --- the laptop goes away and comes back: nothing typed meanwhile is lost
+  editor.kill();
+  await until(() => fetch(`http://localhost:${port}/api/ping`).then(() => false, () => true), 'the editor server to stop');
+  await frame('#canvas');
+  const para = await css('#content p[data-block]:nth-of-type(3)');
+  await click(para);
+  await press(KEY.end);
+  await typeKeys(' Typed while the laptop was away.');
+  await frame(null);
+  const away = await until(async () => { const t = await state(); return t.startsWith('Not saved yet') && t; }, 'the editor to say the change is not saved yet');
+  check(!fs.readFileSync(path.join(site, '2026letter.html'), 'utf8').includes('Typed while the laptop was away.'), 'with the laptop unreachable the editor says so and keeps trying', away);
+  editor = startEditor(port);
+  await settled('the change to be sent once the laptop is back', 30000);
+  check(fs.readFileSync(path.join(site, '2026letter.html'), 'utf8').includes('Typed while the laptop was away.'), 'what was typed meanwhile is saved when the laptop is back');
+
+  // --- a browser that still holds work from before folders were shared hands it over when it next opens
+  await settled();
+  await jsAsync(`const E = top.letterEditor, blob = await E.blobFor(arguments[0]);
+    const put = (key, value) => new Promise((resolve, reject) => { const open = indexedDB.open('letter-editor', 1);
+      open.onsuccess = () => { const tx = open.result.transaction('kv', 'readwrite'); tx.objectStore('kv').put(value, key); tx.oncomplete = resolve; tx.onerror = reject; }; });
+    await put('src:oldwork1', new File([blob], 'old_original.jpg', { type: 'image/jpeg' }));
+    await put('out:draft:local:2026letter.html:2026pics/old_work.jpg', blob);
+    await put('draft:local:2026letter.html', { dirty: true, blocks: [...E.S.model.blocks, { id: 'old1', type: 'p', html: 'Written before sharing.', align: '', cls: '' }], baseVersion: 'x', listed: false,
+      pending: ['2026pics/old_work.jpg'], deletes: [], meta: { '2026pics/old_work.jpg': { sourceId: 'oldwork1', params: {} } }, sources: [{ id: 'oldwork1', kind: 'image', name: 'old_original.jpg' }] });`, jpg);
+  await wd('POST', '/url', { url });
+  await until(async () => (await state()) !== '' && (await state()) !== 'Loading…', 'the editor to load with the old work');
+  await settled('the old work to be handed over');
+  await until(() => fs.existsSync(path.join(site, 'editor/.work/2026/oldwork1.original')), 'the old original to reach the laptop', 30000);
+  const kept = JSON.parse(fs.readFileSync(path.join(site, 'editor/.work/2026/work.json'), 'utf8'));
+  check(fs.existsSync(path.join(site, '2026pics/old_work.jpg')) && fs.readFileSync(path.join(site, '2026letter.html'), 'utf8').includes('Written before sharing.')
+    && kept.meta['2026pics/old_work.jpg']?.sourceId === 'oldwork1' && kept.sources.oldwork1?.name === 'old_original.jpg',
+    'work a browser held from before is sent to the laptop when it next opens: pictures, words and originals', JSON.stringify(kept).slice(0, 300));
 
   // --- the hosted way: no local server behind it, so it must ask for a token
   await wd('POST', '/url', { url: `http://localhost:${plainPort}/editor/` });

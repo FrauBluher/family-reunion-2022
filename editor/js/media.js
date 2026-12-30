@@ -114,12 +114,13 @@ export async function bakeImage(blob, params = {}) {
   return { blob: out, width: canvas.width, height: canvas.height };
 }
 
+// blob: the video itself, or the address it plays from.
 export async function openVideo(blob) {
   const video = document.createElement('video');
   video.muted = true;
   video.playsInline = true;
   video.preload = 'auto';
-  video.src = URL.createObjectURL(blob);
+  video.src = typeof blob === 'string' ? blob : URL.createObjectURL(blob);
   await new Promise((resolve, reject) => {
     video.addEventListener('loadeddata', resolve, { once: true });
     video.addEventListener('error', () => reject(new Error('This browser cannot play that video. Try it in the browser of the phone that took it.')), { once: true });
