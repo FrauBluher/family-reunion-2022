@@ -6,7 +6,7 @@ import { h, sheet, toast, slug, fmtBytes, clamp, settings } from './util.js';
 import { idb } from './idb.js';
 import { GitHubStore, LocalStore, detectLocal } from './store.js';
 import { parseLetter, generateLetter, newLetter, setIndexLink, isListed, classFor, cleanInline, tidyInline, rowStyle, uid, isVideoPath, parsePos, tileStyle, MAX_ZOOM, blockKey, baseOf, mergeBlocks } from './letter.js';
-import { bakeImage, editImage, editVideo, kindOf, videoPoster } from './media.js';
+import { bakeImage, editImage, editVideo, kindOf, videoPoster, placeholder } from './media.js';
 import * as gphotos from './gphotos.js';
 
 const $ = (id) => document.getElementById(id);
@@ -86,6 +86,7 @@ function changed(structural = true) {
   S.dirty = true;
   S.rev++;
   kick(600);
+  fillPlaceholders();
   if (structural) render();
   // Otherwise the canvas was changed in place (typing, dragging a photo) and already shows the model.
   else for (const b of S.model.blocks) { const had = drawn.get(b.id); if (had) had.key = drawKey(b); }
@@ -180,6 +181,7 @@ async function openLetter(path) {
   S.undo = [];
   S.pending = new Map(); S.deletes = new Set(); S.sources = new Map(); S.meta = {};
   S.fresh = new Set(); S.metaDirty = new Set(); S.listedDirty = false; S.base = null;
+  placeholderTried.clear();
   for (const u of urls.values()) URL.revokeObjectURL(u);
   urls.clear();
   $('letter').value = path;
@@ -413,7 +415,7 @@ function renderBlock(b) {
       a.href = t.href || t.src;
       const video = isVideoPath(t.src);
       const img = d.createElement(video ? 'video' : 'img');
-      if (video) { img.muted = true; img.loop = true; img.autoplay = true; img.playsInline = true; }
+      if (video) { img.muted = true; img.loop = true; img.autoplay = true; img.playsInline = true; if (t.ph) img.poster = t.ph; }
       else img.draggable = false;
       img.style.cssText = tileStyle(t);
       if (t.alt) img.setAttribute(video ? 'aria-label' : 'alt', t.alt);
@@ -741,7 +743,7 @@ function placeAsset(path) {
   else snapshot();
   const before = row.tiles.length;
   const at = S.sel.tile ? row.tiles.findIndex((t) => t.id === S.sel.tile) + 1 : before;
-  const tile = { id: uid(), cls: row.tiles.find((t) => t.cls !== 'col45')?.cls || classFor(before + 1), src: path, href: path, pos: '', zoom: 1, alt: '' };
+  const tile = { id: uid(), cls: row.tiles.find((t) => t.cls !== 'col45')?.cls || classFor(before + 1), src: path, href: path, pos: '', zoom: 1, alt: '', ph: '' };
   row.tiles.splice(at, 0, tile);
   refit(row, before);
   S.sel = { block: row.id, tile: tile.id };
@@ -830,8 +832,34 @@ async function editAsset(path) {
     setMeta(path, null);
   }
   setBlob(target, out.blob);
+  placeholderTried.delete(target);
+  S.model.blocks.forEach((b) => (b.tiles || []).forEach((t) => { if (t.src === target) t.ph = ''; }));   // made again for the new picture
   setMeta(target, original ? { sourceId: source.id, params: out.params } : { params: {} });
   changed();
+}
+
+// Every picture placed in the letter gets a tiny blurred stand-in, written into the page, that shows
+// until the picture itself has loaded. They are made here, in the background, once a letter is being
+// changed; a letter that is only looked at is left as it is.
+const placeholderTried = new Set();
+let fillingPlaceholders = false;
+async function fillPlaceholders() {
+  if (fillingPlaceholders) return;
+  fillingPlaceholders = true;
+  try {
+    for (;;) {
+      const path = S.path;
+      const src = [...usedPaths()].find((p) => !placeholderTried.has(p) && S.model.blocks.some((b) => (b.tiles || []).some((t) => t.src === p && !t.ph)));
+      if (!src) break;
+      let ph = '';
+      try { ph = await placeholder(await blobFor(src), isVideoPath(src)); } catch { /* kept somewhere else, or not a picture this browser can read */ }
+      if (!ph) placeholderTried.add(src);   // not asked again; one that worked is, if Undo takes it away
+      if (!ph || S.path !== path) continue;
+      let set = false;
+      S.model.blocks.forEach((b) => (b.tiles || []).forEach((t) => { if (t.src === src && !t.ph) { t.ph = ph; set = true; } }));
+      if (set) { S.dirty = true; S.rev++; kick(600); clearTimeout(changed.timer); changed.timer = setTimeout(saveDraft, 400); status(); }
+    }
+  } finally { fillingPlaceholders = false; }
 }
 
 // Point every place in the letter that shows one picture at another file.
@@ -1664,4 +1692,4 @@ async function start() {
 start();
 
 // Handles for the browser checks.
-window.letterEditor = { S, importFiles, placeAsset, save, render, pageWeight, blobFor, sync, unsent, others };
+window.letterEditor = { S, importFiles, placeAsset, save, render, pageWeight, blobFor, sync, unsent, others, filling: () => fillingPlaceholders };

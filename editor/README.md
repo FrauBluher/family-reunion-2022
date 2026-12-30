@@ -22,6 +22,10 @@ It is plain static files: GitHub Pages serves it next to the site, at `/editor/`
 - Sets which part of a photo shows in its frame ("Reframe"): drag the photo. A photo fills its frame, so at
   first it only moves along the side that overflows. Zoom in (the − and + buttons, two fingers, or the
   mouse wheel) and it moves every way. The file is not changed; the page records the position and zoom.
+- The page it writes loads calmly: the text is there at once, every picture has its place and size before
+  it arrives (so nothing moves), and each photo shows a tiny blurred stand-in until it has loaded. Photos
+  load top to bottom as the reader reaches them. Clips wait until the page and its first photos are in,
+  then start one at a time from the top. The stand-ins live in the page itself, about 1 KB a picture.
 - The header shows what the letter weighs as it stands ("Page 2.4 MB"): the page, its style sheet and every
   picture and clip placed in it. It changes as you work, before anything is saved. Tap it for the list,
   largest first, and tap an entry to edit it; earlier letters are shown for comparison.

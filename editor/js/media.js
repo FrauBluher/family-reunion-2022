@@ -154,6 +154,29 @@ export async function videoPoster(blob, width = 320) {
   }
 }
 
+// A tiny, blurred stand-in for a picture or a clip: a JPEG a few pixels across, as a data: address
+// short enough to sit in the page itself. The browser stretches it smooth until the real one arrives.
+export async function placeholder(blob, isVideo, size = 20) {
+  let media, w, h, video;
+  if (isVideo) {
+    video = await openVideo(blob);
+    await seek(video, 0);
+    [media, w, h] = [video, video.videoWidth, video.videoHeight];
+  } else {
+    media = await createImageBitmap(blob);
+    [w, h] = [media.width, media.height];
+  }
+  const scale = size / Math.max(w, h);
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(w * scale));
+  canvas.height = Math.max(1, Math.round(h * scale));
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(media, 0, 0, canvas.width, canvas.height);
+  if (video) { URL.revokeObjectURL(video.src); video.removeAttribute('src'); video.load(); } else media.close?.();
+  return canvas.toDataURL('image/jpeg', 0.5);
+}
+
 function seek(video, t) {
   return new Promise((resolve) => {
     if (Math.abs(video.currentTime - t) < 0.0005 && video.readyState >= 2 && !video.seeking) return resolve();

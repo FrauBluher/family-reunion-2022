@@ -3,7 +3,7 @@
 //
 // blocks:
 //   { type: 'p',   html, align, cls }
-//   { type: 'row', center, wrap, tiles: [{ cls, src, href, pos, alt }] }
+//   { type: 'row', center, wrap, tiles: [{ cls, src, href, pos, zoom, alt, ph }] }   ph: a tiny blurred stand-in, as a data: address
 //   { type: 'raw', html }        anything else, kept as written (comments, <br>, …)
 
 let seq = 0;
@@ -49,6 +49,7 @@ function parseRow(el) {
     const look = img.getAttribute('style') || '';
     const pos = /object-position\s*:\s*([^;]+)/i.exec(look);
     const zoom = /transform\s*:\s*scale\(\s*([\d.]+)\s*\)/i.exec(look);
+    const ph = /background\s*:\s*url\((data:image\/[a-z]+;base64,[A-Za-z0-9+/=]+)\)/i.exec(look);
     tiles.push({
       id: uid(),
       cls: child.getAttribute('class') || 'col4',
@@ -56,6 +57,7 @@ function parseRow(el) {
       href: a ? a.getAttribute('href') || '' : '',
       pos: pos ? pos[1].trim() : '',
       zoom: zoom && parseFloat(zoom[1]) > 1 ? parseFloat(zoom[1]) : 1,
+      ph: ph ? ph[1] : /^data:image\//.test(img.getAttribute('poster') || '') ? img.getAttribute('poster') : '',
       alt: img.getAttribute('alt') || img.getAttribute('aria-label') || '',
     });
   }
@@ -116,6 +118,8 @@ export function tileStyle(t) {
     parts.push(`transform-origin: ${x}% ${y}%;`, `transform: scale(${zoom});`,
       `clip-path: inset(${cut(y)} ${cut(100 - x)} ${cut(100 - y)} ${cut(x)});`);
   }
+  // The stand-in shows behind a photo until the photo itself has arrived, placed the same way.
+  if (t.ph && !isVideoPath(t.src)) parts.push(`background: url(${t.ph}) ${t.pos || '50% 50%'} / cover no-repeat;`);
   return parts.join(' ');
 }
 
@@ -124,10 +128,12 @@ export function tileHtml(t) {
   const style = look ? ` style="${esc(look)}"` : '';
   if (isVideoPath(t.src)) {
     const label = t.alt ? ` aria-label="${esc(t.alt)}"` : '';
-    return `        <div class="${esc(t.cls)}">\n            <video${style} src="${esc(t.src)}"${label} autoplay loop muted playsinline></video>\n        </div>`;
+    const poster = t.ph ? ` poster="${esc(t.ph)}"` : '';
+    // No autoplay: the script at the foot of the page starts the clips, after everything else, in order.
+    return `        <div class="${esc(t.cls)}">\n            <video${style} src="${esc(t.src)}"${poster}${label} preload="none" loop muted playsinline></video>\n        </div>`;
   }
   const alt = t.alt ? ` alt="${esc(t.alt)}"` : '';
-  const img = `<img${style} src="${esc(t.src)}"${alt} loading="lazy">`;
+  const img = `<img${style} src="${esc(t.src)}"${alt} loading="lazy" decoding="async">`;
   return `        <div class="${esc(t.cls)}">\n            <a href="${esc(t.href || t.src)}">${img}</a>\n        </div>`;
 }
 
@@ -151,6 +157,28 @@ export function blockHtml(b) {
 // Every page asks search engines and AI crawlers to stay away; robots.txt says the same for the whole site.
 export const NO_ROBOTS = '<meta name="robots" content="noindex, nofollow, noarchive, nosnippet, noimageindex, noai, noimageai">';
 
+// How the page loads: the text is there at once, and every picture has its place and size from
+// letters.css, so nothing moves as pictures arrive. Photos load top to bottom as the browser reaches
+// them, each over its blurred stand-in. Clips wait for the page and its first photos, then start one
+// at a time from the top; until then each shows its stand-in.
+const CLIP_SCRIPT = `    <script>
+    addEventListener('load', function () {
+        var clips = [].slice.call(document.querySelectorAll('video')), i = 0;
+        (function next() {
+            var clip = clips[i++], moved = false;
+            if (!clip) return;
+            function on() { if (!moved) { moved = true; next(); } }
+            clip.addEventListener('canplaythrough', on);
+            clip.addEventListener('error', on);
+            setTimeout(on, 8000);
+            clip.autoplay = true;
+            clip.preload = 'auto';
+            var playing = clip.play();
+            if (playing && playing.catch) playing.catch(function () {});
+        })();
+    });
+    </script>`;
+
 export function generateLetter({ title = 'Sarah and Pavlo', blocks }) {
   return `<!DOCTYPE html>
 <html>
@@ -168,6 +196,7 @@ export function generateLetter({ title = 'Sarah and Pavlo', blocks }) {
 ${blocks.filter((b) => b.type !== 'row' || b.tiles.length).map(blockHtml).join('\n\n')}
 
     </div>
+${CLIP_SCRIPT}
 </body>
 </html>
 `;
@@ -212,11 +241,13 @@ export const classFor = (n) => (n <= 3 ? 'col3' : n === 4 ? 'col4' : 'col5');
 // browser's version, remote is the one just saved by someone else.
 
 // What a block looks like on the page; two blocks with the same key are the same block.
-export const blockKey = (b) => (b.type === 'row' && !b.tiles.length ? 'row:empty' : blockHtml(b));
+// The stand-ins are left out: each browser makes them a little differently, and that is no change.
+const tileKey = (t) => tileHtml(t.ph ? { ...t, ph: '' } : t);
+export const blockKey = (b) => (b.type !== 'row' ? blockHtml(b) : !b.tiles.length ? 'row:empty' : blockHtml({ ...b, tiles: b.tiles.map((t) => (t.ph ? { ...t, ph: '' } : t)) }));
 
 // The letter as last agreed with the folder: enough of it to tell later who changed what.
 export const baseOf = (blocks) => blocks.filter((b) => b.type !== 'row' || b.tiles.length)
-  .map((b) => ({ key: blockKey(b), tiles: b.type === 'row' ? b.tiles.map(tileHtml) : null }));
+  .map((b) => ({ key: blockKey(b), tiles: b.type === 'row' ? b.tiles.map(tileKey) : null }));
 
 // Pairs [i, j] of matching entries, in order, covering as many entries as possible.
 function matches(a, b) {
@@ -266,7 +297,7 @@ export function mergeBlocks(base, local, remote) {
     // One photo row that both changed (each added a picture, say): combine it picture by picture.
     const start = was.length === 1 ? base.find((b) => b.key === was[0]) : null;
     if (start?.tiles && mine.length === 1 && theirs.length === 1 && mine[0].type === 'row' && theirs[0].type === 'row') {
-      return [{ ...mine[0], tiles: merge3(start.tiles, mine[0].tiles, theirs[0].tiles, tileHtml, keepBoth(tileHtml)) }];
+      return [{ ...mine[0], tiles: merge3(start.tiles, mine[0].tiles, theirs[0].tiles, tileKey, keepBoth(tileKey)) }];
     }
     return keepBoth(blockKey)(was, mine, theirs);
   });

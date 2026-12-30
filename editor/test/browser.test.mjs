@@ -197,7 +197,7 @@ const weight = () => js(`const w = top.letterEditor.pageWeight(); return { ...w,
 // How many pictures and clips the editor knows of, sent or not.
 const pictures = () => js(`const S = top.letterEditor.S; return new Set([...S.pending.keys(), ...S.published.keys()]).size;`);
 // Everything has reached the folder.
-const settled = (label = 'everything to reach the folder', ms = 60000) => until(() => js(`const E = top.letterEditor; return !E.unsent() && !E.sync.running && !E.sync.timer && top.document.getElementById('state').textContent === 'Saved';`), label, ms);
+const settled = (label = 'everything to reach the folder', ms = 60000) => until(() => js(`const E = top.letterEditor; return !E.unsent() && !E.filling() && !E.sync.running && !E.sync.timer && top.document.getElementById('state').textContent === 'Saved';`), label, ms);
 const state = () => js(`return top.document.getElementById('state').textContent;`);
 // The title of the sheet on top; sheets can stack.
 const sheetTitle = () => js(`const d = [...top.document.querySelectorAll('dialog[open]')].pop(); return d ? d.querySelector('h2').textContent : '';`);
@@ -376,7 +376,9 @@ async function run() {
   await until(async () => (await weight()).style > 0, 'the style sheet to be measured');
   let heft = await weight();
   const emptyShown = heft.shown;
-  check(heft.shown === `Page ${Math.max(1, Math.round(heft.total / 1e3))} KB` && heft.total === fs.statSync(path.join(site, '2026letter.html')).size + fs.statSync(path.join(site, 'letters.css')).size, 'the header shows what the empty page weighs: the page plus its style sheet', JSON.stringify(heft));
+  // The page as the editor would write it today (the stored empty letter may predate the latest page layout).
+  const asWritten = await jsAsync(`const m = await import('/editor/js/letter.js'); return new Blob([m.generateLetter(m.parseLetter(await (await fetch('/2026letter.html')).text()))]).size;`);
+  check(heft.shown === `Page ${Math.max(1, Math.round(heft.total / 1e3))} KB` && heft.total === asWritten + fs.statSync(path.join(site, 'letters.css')).size, 'the header shows what the empty page weighs: the page plus its style sheet', JSON.stringify(heft));
 
   // --- typing
   await frame('#canvas');
@@ -593,6 +595,7 @@ async function run() {
   check(page.includes('<meta name="robots" content="noindex, nofollow'), 'the saved page asks crawlers to stay away');
   const saved = fs.readFileSync(path.join(site, jpg));
   check(!saved.includes('Exif') && !saved.includes(SECRET), 'the saved photo carries no camera metadata or location');
+  heft = await weight();
   const onDisk = Buffer.byteLength(page) + fs.statSync(path.join(site, 'letters.css')).size + [jpg, ...clips].reduce((n, f) => n + fs.statSync(path.join(site, f)).size, 0);
   check(heft.total === onDisk && (await weight()).total === onDisk, 'the weight shown is exactly what landed in the folder', `${heft.total} shown, ${onDisk} on disk`);
   const savedSize = probe(path.join(site, jpg));
@@ -604,7 +607,7 @@ async function run() {
       continue;
     }
     check(g.width === 160 && g.height === 120 && g.frames >= 20 && g.frames <= 34, `${clip} is a 160 × 120 video of about 30 frames`, JSON.stringify(g));
-    check(page.includes(`<video src="${clip}" autoplay loop muted playsinline></video>`), 'the letter shows it as a silent looping video');
+    check(new RegExp(`<video src="${clip}" poster="data:image/jpeg;base64,[A-Za-z0-9+/=]+" preload="none" loop muted playsinline></video>`).test(page), 'the letter shows it as a silent looping video with a stand-in', page.match(/<video[^>]{0,120}/)?.[0]);
     const loops = await jsAsync(`const v = document.createElement('video'); v.muted = true; v.loop = true; v.src = '/' + arguments[0]; document.body.append(v);
       await v.play(); let last = 0, wrapped = false; const end = Date.now() + 12000;
       while (!wrapped && Date.now() < end) { await new Promise((r) => setTimeout(r, 40)); if (v.currentTime < last - 0.3) wrapped = true; last = v.currentTime; }
@@ -614,6 +617,21 @@ async function run() {
   check(fs.readFileSync(path.join(site, 'index.html'), 'utf8') === fs.readFileSync(path.join(repo, 'index.html'), 'utf8'), 'the home page is left alone until the letter is linked');
 
   await shot('letter');
+
+  // --- the page as a visitor gets it: every picture has its place before it loads, clips start by themselves
+  const standIn = /<img style="[^"]*background: url\(data:image\/jpeg;base64,[A-Za-z0-9+\/=]{100,}\) [^"]*" src="2026pics\/img_2041_beach\.jpg" loading="lazy" decoding="async">/.test(page);
+  check(standIn && page.includes('<script>'), 'the saved page carries a tiny stand-in for each photo and the script that starts the clips', page.match(/<img[^>]{0,80}/)?.[0]);
+  await wd('POST', '/url', { url: `http://localhost:${port}/2026letter.html` });
+  const served = await jsAsync(`const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const boxes = () => [...document.querySelectorAll('img, video, p')].map((e) => { const r = e.getBoundingClientRect(); return [Math.round(r.top + scrollY), Math.round(r.height)]; });
+    const early = boxes();
+    const end = Date.now() + 15000;
+    const clips = [...document.querySelectorAll('video')];
+    while (Date.now() < end && !([...document.images].every((i) => i.complete && i.naturalWidth) && clips.every((v) => !v.paused && v.currentTime > 0))) await wait(100);
+    return { same: JSON.stringify(early) === JSON.stringify(boxes()), photos: document.images.length, loaded: [...document.images].filter((i) => i.naturalWidth).length,
+      clips: clips.length, playing: clips.filter((v) => !v.paused && v.currentTime > 0).length, backed: [...document.images].every((i) => getComputedStyle(i).backgroundImage.startsWith('url("data:image/jpeg')), heights: early.map((b) => b[1]).filter((x) => !x).length };`);
+  check(served.same && served.heights === 0 && served.photos === served.loaded && served.backed, 'on the served page nothing moves while the pictures load, and each photo has its stand-in behind it', JSON.stringify(served));
+  check(served.clips === clips.filter((c) => !c.endsWith('.gif')).length && served.playing === served.clips, 'the clips start by themselves once the page has loaded', JSON.stringify(served));
 
   // --- reading it back, and old letters
   await wd('POST', '/url', { url });
