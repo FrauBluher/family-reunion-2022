@@ -380,7 +380,7 @@ export async function editVideo({ blob, name, params = {}, nameLocked = false })
   const video = await openVideo(blob);
   const D = video.duration;
   let start = clamp(params.start ?? 0, 0, D);
-  let end = clamp(params.end ?? Math.min(D, 3), start + 0.1, D);
+  let end = clamp(params.end ?? D, start + 0.1, D);   // the whole video unless a stretch was chosen before
   let playing = false;
 
   const result = await sheet('Clip video', (close) => {

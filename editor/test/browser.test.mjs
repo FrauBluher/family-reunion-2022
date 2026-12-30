@@ -8,6 +8,7 @@
 // editor/setup.sh --test installs them. --phone uses a phone-sized window; --show opens a window;
 // --keep leaves the copy behind; --shots saves pictures of the editing sheets into a folder.
 
+import { generateLetter, newLetter } from '../js/letter.js';
 import { spawn, execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -76,6 +77,8 @@ function copySite() {
   };
   copy(path.join(repo, 'editor'), path.join(site, 'editor'));
   fs.rmSync(path.join(site, '2026pics'), { recursive: true, force: true });
+  // The checks start from an empty 2026 letter, whatever the real one holds by now.
+  fs.writeFileSync(path.join(site, '2026letter.html'), generateLetter(newLetter(2026)));
 }
 
 const ffmpeg = (...a) => execFileSync('ffmpeg', ['-v', 'error', '-y', ...a]);
