@@ -284,21 +284,58 @@ function merge3(base, local, remote, key, settle) {
   }
 }
 
-// Both sides changed the same stretch: keep this browser's version, and add whatever the other side
-// has that is in neither it nor the starting point, so nobody's words or pictures are dropped.
+// Both sides changed the same stretch. What only one side touched becomes what that side made of it;
+// what both rewrote is kept in both versions, so nobody's words or pictures are dropped.
 const keepBoth = (key) => (was, mine, theirs) => {
-  const known = new Set([...was, ...mine.map(key)]);
-  return [...mine, ...theirs.filter((item) => !known.has(key(item)))];
+  const before = new Set(was), here = new Set(mine.map(key)), there = new Set(theirs.map(key));
+  const added = theirs.filter((item) => !before.has(key(item)) && !here.has(key(item)));
+  const out = [];
+  let placed = false;
+  for (const item of mine) {
+    if (!before.has(key(item)) || there.has(key(item))) { out.push(item); continue; }
+    // Untouched here, changed or deleted there: their version takes its place.
+    if (!placed) { out.push(...added); placed = true; }
+  }
+  return placed ? out : [...out, ...added];
 };
 
+// Photos are compared without their width: adding or taking out one changes the width of the whole row.
+const widthOf = (key) => /^\s*<div class="([^"]*)"/.exec(key)?.[1] || '';
+const noWidth = (key) => key.replace(/^(\s*<div class=")[^"]*"/, '$1"');
+
+function mergeRow(start, mine, theirs) {
+  const key = (t) => noWidth(tileKey(t));
+  const tiles = merge3(start.map(noWidth), mine.tiles, theirs.tiles, key, keepBoth(key));
+  const plain = (list) => list.filter((cls) => cls !== 'col45');
+  const was = start.map(widthOf), here = mine.tiles.map((t) => t.cls), there = theirs.tiles.map((t) => t.cls);
+  // The usual width for that many photos, unless someone chose another one.
+  const chosen = [here, there].find((list) => plain(list).some((cls) => cls !== classFor(list.length)) && plain(list)[0] !== plain(was)[0])
+    || (plain(was).some((cls) => cls !== classFor(was.length)) ? was : null);
+  const cls = (chosen && plain(chosen)[0]) || classFor(tiles.length);
+  return { ...mine, tiles: tiles.map((t) => (t.cls === 'col45' || t.cls === cls ? t : { ...t, cls })) };
+}
+
 export function mergeBlocks(base, local, remote) {
-  const baseKeys = base.map((b) => b.key);
-  return merge3(baseKeys, local, remote, blockKey, (was, mine, theirs) => {
+  // Empty rows are only in this window, never in the folder. Compared along with the rest they would make
+  // the row next to them look changed here, and bring back what someone else changed or deleted.
+  const isEmpty = (b) => b.type === 'row' && !b.tiles.length;
+  const filled = local.filter((b) => !isEmpty(b));
+  const out = merge3(base.map((b) => b.key), filled, remote, blockKey, (was, mine, theirs) => {
     // One photo row that both changed (each added a picture, say): combine it picture by picture.
     const start = was.length === 1 ? base.find((b) => b.key === was[0]) : null;
     if (start?.tiles && mine.length === 1 && theirs.length === 1 && mine[0].type === 'row' && theirs[0].type === 'row') {
-      return [{ ...mine[0], tiles: merge3(start.tiles, mine[0].tiles, theirs[0].tiles, tileKey, keepBoth(tileKey)) }];
+      return [mergeRow(start.tiles, mine[0], theirs[0])];
     }
     return keepBoth(blockKey)(was, mine, theirs);
   });
+  // Put the empty rows back beside a neighbour that is still there.
+  const place = (b) => (b ? out.findIndex((x) => x.id === b.id) : -1);
+  local.forEach((b, i) => {
+    if (!isEmpty(b)) return;
+    const before = place(local[i - 1]), after = place(local[i + 1]);
+    let at = before >= 0 ? before + 1 : after;
+    for (let j = i - 2; at < 0 && j >= 0; j--) if (place(local[j]) >= 0) at = place(local[j]) + 1;
+    out.splice(Math.max(at, 0), 0, b);
+  });
+  return out;
 }

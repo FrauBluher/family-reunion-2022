@@ -230,6 +230,7 @@ async function clipVideo(file, name, asVideo) {
   await until(async () => (await sheetTitle()) === 'Photos and clips', 'the photo tray to open');
   await type(await css('dialog[open] input[type=file]'), file);
   await until(async () => (await sheetTitle()) === 'Clip video', 'the clip editor to open', 30000);
+  await until(() => js(`const d = [...document.querySelectorAll('dialog[open]')].pop(), i = d && d.querySelector('input[type=number]'); return !!i && i.getClientRects().length > 0 && !i.disabled;`), 'the width box to show', 90000);
   const width = await css('dialog[open] input[type=number]');
   await wd('POST', `/element/${width}/clear`, {});
   await type(width, '160');
@@ -328,6 +329,28 @@ async function together(url, jpg) {
   await use(second);
   await until(async () => (await blocks()).some((b) => b.type === 'row' && b.tiles.some((t) => t.src === jpg)), 'the photo placed in the first window to show in the second');
   check(await js(`const i = [...document.querySelector('#canvas').contentDocument.querySelectorAll('[data-tile] img')].find((x) => x.getAttribute('src').includes(arguments[0])); return !!i;`, jpg.split('/').pop()), 'a photo placed in one window appears in the other');
+
+  // An empty row waiting in one window must not bring back what the other takes out beside it.
+  const rows = async () => (await blocks()).filter((b) => b.type === 'row').map((b) => b.tiles.map((t) => t.src));
+  const settledBoth = async () => { for (const w of [first, second, first]) { await use(w); await settled('both windows to settle'); } };
+  await use(first);
+  const rowsBefore = (await rows()).filter((r) => r.length);
+  const from = rowsBefore.findIndex((r) => r.length > 1);
+  await use(second);
+  await js(`const E = top.letterEditor, i = E.S.model.blocks.filter((b) => b.type === 'row')[arguments[0]]; E.S.model.blocks.splice(E.S.model.blocks.indexOf(i) + 1, 0, { id: 'waiting', type: 'row', center: true, wrap: false, tiles: [] }); E.render();`, from);
+  await use(first);
+  const pick = (r, t) => js(`const E = top.letterEditor, row = E.S.model.blocks.filter((b) => b.type === 'row' && b.tiles.length)[arguments[0]];
+    document.getElementById('canvas').contentDocument.querySelector('[data-tile="' + row.tiles[arguments[1]].id + '"] img, [data-tile="' + row.tiles[arguments[1]].id + '"] video').click();`, r, t);
+  await pick(from, 0);
+  await click(await button('//nav[@id="bar"]', 'Take out'));
+  await settledBoth();
+  const wanted = rowsBefore.map((r, i) => (i === from ? r.slice(1) : r));
+  const inFirst = await rows();
+  await use(second);
+  const inSecond = (await rows()).filter((r) => r.length);
+  check(same(inFirst, wanted) && same(inSecond, wanted), 'a photo taken out beside the other window’s empty row leaves one row, not two', JSON.stringify({ wanted, inFirst, inSecond }));
+  await js(`const E = top.letterEditor; E.S.model.blocks = E.S.model.blocks.filter((b) => b.id !== 'waiting'); E.render();`);
+  await use(first);
 
   // A new photo added in the second window reaches the first one's tray while it is open.
   await use(first);
@@ -723,6 +746,7 @@ async function run() {
     await until(async () => (await sheetTitle()) === 'Clip video', 'the clip editor to open on the phone video', 90000);
     const how = await js(`const x = [...top.letterEditor.S.sources.values()].find((x) => x.name === '20260704_120000.mp4'); return x.readable ? 'read directly' : 'converted on the laptop';`);
     console.log(`  note  this browser's way with a 10 bit HEVC phone video: ${how}`);
+    await until(() => js(`const d = [...document.querySelectorAll('dialog[open]')].pop(), i = d && d.querySelector('input[type=number]'); return !!i && i.getClientRects().length > 0 && !i.disabled;`), 'the width box to show', 90000);
     const w = await css('dialog[open] input[type=number]');
     await wd('POST', `/element/${w}/clear`, {});
     await type(w, '160');
