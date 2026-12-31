@@ -6,7 +6,7 @@ import { h, sheet, toast, slug, fmtBytes, clamp, settings } from './util.js';
 import { idb } from './idb.js';
 import { GitHubStore, LocalStore, detectLocal } from './store.js';
 import { parseLetter, generateLetter, newLetter, setIndexLink, isListed, classFor, cleanInline, tidyInline, rowStyle, uid, isVideoPath, parsePos, tileStyle, MAX_ZOOM, blockKey, baseOf, mergeBlocks } from './letter.js';
-import { bakeImage, editImage, editVideo, kindOf, videoPoster, placeholder, playable } from './media.js';
+import { bakeImage, editImage, editVideo, kindOf, videoPoster, placeholder, isHevc, playable } from './media.js';
 import * as gphotos from './gphotos.js';
 
 const $ = (id) => document.getElementById(id);
@@ -901,7 +901,8 @@ async function sourceMedia(source) {
 async function videoFor(source, quietly = false) {
   const media = await sourceMedia(source);
   if (source.kind !== 'video') return media;
-  source.readable ??= await playable(media);
+  // With a laptop to convert it, an HEVC video is never read directly, even if this browser seems able to.
+  source.readable ??= !(shared() && await isHevc(media)) && await playable(media);
   if (source.readable) return media;
   const cannot = 'This browser cannot read the picture of this video';
   if (!shared()) throw new Error(`${cannot}. Cut the clip in the browser of the phone that took it.`);

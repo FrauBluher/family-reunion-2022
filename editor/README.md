@@ -17,7 +17,7 @@ It is plain static files: GitHub Pages serves it next to the site, at `/editor/`
 - "Photos and clips" has two sections, photos and videos, each in the order the pictures were taken (from
   the date in the file name or the one the camera wrote into the photo). What is already used stays in
   the list with a mark ("✓ in letter", "✓ clipped"); a clipped video can be clipped again.
-- A phone video that the browser cannot show (HEVC or HDR plays as black in many browsers) is converted on
+- An HEVC phone video (browsers show it as black or as coloured noise, or not at all) is always converted on
   the laptop with ffmpeg the first time it is opened there, and the clip is cut from that copy. Without
   the laptop, or without ffmpeg on it, the editor says so and refuses to save a black clip.
 - A clip can play slower or faster than the video it is cut from (¼ speed to 8× faster). The speed is

@@ -774,8 +774,8 @@ async function run() {
     await type(await css('dialog[open] input[type=file]'), media.hevc);
     await until(() => js(`return [...top.letterEditor.S.sources.values()].some((x) => x.name === '20260704_120000.mp4' && x.sent);`), 'the phone video to reach the laptop', 30000);
     await until(async () => (await sheetTitle()) === 'Clip video', 'the clip editor to open on the phone video', 90000);
-    const how = await js(`const x = [...top.letterEditor.S.sources.values()].find((x) => x.name === '20260704_120000.mp4'); return x.readable ? 'read directly' : 'converted on the laptop';`);
-    console.log(`  note  this browser's way with a 10 bit HEVC phone video: ${how}`);
+    const id = await js(`return [...top.letterEditor.S.sources.values()].find((x) => x.name === '20260704_120000.mp4').id;`);
+    check(fs.existsSync(path.join(site, `editor/.work/2026/${id}.proxy.mp4`)), 'an HEVC phone video is cut from the laptop’s converted copy, whatever this browser can read');
     await until(() => js(`const d = [...document.querySelectorAll('dialog[open]')].pop(), i = d && d.querySelector('input[type=number]'); return !!i && i.getClientRects().length > 0 && !i.disabled;`), 'the width box to show', 90000);
     const w = await css('dialog[open] input[type=number]');
     await wd('POST', `/element/${w}/clear`, {});

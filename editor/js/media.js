@@ -156,6 +156,21 @@ export async function videoPoster(blob, width = 320) {
 
 // Can this browser really show the video's picture? Some play a phone's HEVC or HDR video as plain
 // black, or not at all. Looks at three moments; anything brighter than black means yes.
+// Is this video HEVC, as most phones record? Browsers differ in what they make of it: the right picture,
+// black, or coloured noise that no check of the pixels can tell from a real picture. The file names its
+// own format in its index, which sits at the very start or the very end.
+export async function isHevc(media) {
+  const PART = 2 << 20;
+  const parts = [];
+  if (typeof media === 'string') {
+    for (const range of [`bytes=0-${PART - 1}`, `bytes=-${PART}`]) {
+      const res = await fetch(media, { headers: { Range: range }, cache: 'no-store' });
+      if (res.ok) parts.push(await res.arrayBuffer());
+    }
+  } else parts.push(await media.slice(0, PART).arrayBuffer(), await media.slice(-PART).arrayBuffer());
+  return parts.some((part) => /hvc1|hev1|dvh1|dvhe/.test(new TextDecoder('latin1').decode(part)));
+}
+
 export async function playable(media) {
   let video;
   try { video = await openVideo(media); } catch { return false; }
