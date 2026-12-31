@@ -1,5 +1,6 @@
 /* Loaded only inside the editor's preview of a letter, on top of letters.css.
-   It marks what is selected and nothing else, so the preview matches the real page. */
+   It marks what is selected and nothing else, so the preview matches the real page.
+   In the dark (see js/theme.js) only colours differ; sizes and positions stay those of the real page. */
 
 html { -webkit-text-size-adjust: 100%; }
 body { margin: 8px 8px 45vh; }
@@ -37,3 +38,10 @@ p[data-block]:empty::before { content: 'Write here…'; color: #9a9a9a; }
 }
 .ed-other-caret { position: absolute; width: 2px; background: var(--who); pointer-events: none; animation: ed-blink 1.1s steps(1) infinite; }
 @keyframes ed-blink { 50% { opacity: .25; } }
+
+html[data-theme="dark"] { color-scheme: dark; background: #1e1d20; color: #e6e4e8; }
+html[data-theme="dark"] p { color: #e6e4e8; }
+html[data-theme="dark"] :is(a, a:visited, a:hover) { color: #62bddd; }
+html[data-theme="dark"] :is([data-tile] img, [data-tile] video) { background-color: #2b292e; }
+html[data-theme="dark"] .row.ed-empty { border-color: #5d5962; color: #a5a1a9; }
+html[data-theme="dark"] .ed-note { border-color: #454248; color: #a5a1a9; }

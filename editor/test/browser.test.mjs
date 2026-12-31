@@ -664,6 +664,33 @@ async function run() {
   await until(async () => (await state()) === 'Saved', 'the letter to load again');
   check((await blocks()).find((b) => b.type === 'row').tiles.length === clips.length, 'the change is still there after a reload');
 
+  // --- dark for whoever edits, unchanged for visitors
+  const written = () => fs.readFileSync(path.join(site, '2026letter.html'), 'utf8');
+  const lightPage = written();
+  const look = () => js(`const f = top.document.getElementById('canvas').contentDocument, c = (el, k) => getComputedStyle(el)[k];
+    return { theme: top.document.documentElement.dataset.theme, bar: c(top.document.body, 'backgroundColor'), paper: c(f.documentElement, 'backgroundColor'), text: c(f.querySelector('p[data-block]'), 'color'), tall: f.getElementById('content').offsetHeight };`);
+  const pickTheme = async (value) => {
+    await click(await css('#more'));
+    await until(async () => (await sheetTitle()) === 'More', 'the menu to open');
+    await choose('theme', value);
+    await shot(`menu-${value}`);
+    await js(`[...document.querySelectorAll('dialog[open]')].pop().close();`);
+  };
+  await pickTheme('light');
+  const light = await look();
+  await pickTheme('dark');
+  const dark = await look();
+  check(light.theme === 'light' && dark.theme === 'dark' && dark.bar === 'rgb(30, 29, 32)' && dark.paper === dark.bar && dark.text === 'rgb(230, 228, 232)' && dark.tall === light.tall,
+    'choosing dark under ⋯ turns the editor and the letter in it dark, and nothing moves', JSON.stringify([light, dark]));
+  await wd('POST', '/url', { url });
+  await until(async () => (await state()) === 'Saved', 'the letter to load in the dark');
+  await shot('dark');
+  check(same(await look(), dark), 'dark is still chosen after a reload', JSON.stringify(await look()));
+  await js(`const f = top.document.getElementById('canvas').contentDocument, p = f.querySelector('p[data-block]'); p.focus(); f.getSelection().selectAllChildren(p); f.getSelection().collapseToEnd(); f.execCommand('insertText', false, ' Dark.');`);
+  await until(() => written().includes(' Dark.'), 'the words typed in the dark to reach the folder');
+  await settled();
+  check(written().replace(' Dark.', '') === lightPage, 'typing in the dark adds the words to the page and no colours', '');
+
   await together(url, jpg);
 
   // --- the picker: two sections, each in the order the pictures were taken, used ones marked

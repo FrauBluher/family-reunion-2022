@@ -63,6 +63,11 @@ You publish by hand:
 
 `node editor/serve.js --lan` also lets phones on the same network use the laptop's copy.
 
+### Dark mode
+
+The editor is light or dark like the device it runs on. To choose yourself: ⋯ → Colours of the editor. The
+choice is kept in that browser only. It never touches the letter: visitors always see it on white.
+
 ### Several people at once
 
 Everyone who opens the editor from the same laptop works on the same letter, in the same folder:

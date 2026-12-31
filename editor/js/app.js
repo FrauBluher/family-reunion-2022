@@ -377,7 +377,7 @@ function status(text) {
 function frameReady() {
   return new Promise((resolve) => {
     frame.addEventListener('load', resolve, { once: true });
-    frame.srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><base href="${siteRoot}">
+    frame.srcdoc = `<!DOCTYPE html><html data-theme="${window.letterTheme.now()}"><head><meta charset="utf-8"><base href="${siteRoot}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="letters.css"><link rel="stylesheet" href="${new URL('canvas.css', location.href).href}">
 </head><body><div id="content"></div><div id="ed-others" aria-hidden="true"></div></body></html>`;
@@ -1253,6 +1253,10 @@ function openMenu() {
     return [
       h('label.check.menu-item', {}, listed, h('span', {}, ` Link the ${S.year} letter from the home page`), h('small', {}, shared() ? 'Leave off until the letter is ready.' : 'Leave off until the letter is ready. Takes effect on Save.')),
       h('a.menu-item', { href: `${siteRoot}${S.path}`, target: '_blank', rel: 'noopener' }, h('span', {}, 'Open the page as visitors see it ↗'), h('small', {}, 'Shows the last saved version.')),
+      h('label.menu-item', {}, h('span', {}, 'Colours of the editor'),
+        h('select', { name: 'theme', onchange: (e) => window.letterTheme.set(e.target.value) },
+          [['auto', 'Same as this device'], ['light', 'Light'], ['dark', 'Dark']].map(([value, label]) => h('option', { value, selected: value === window.letterTheme.choice }, label))),
+        h('small', {}, 'Only on this device. Visitors always see the letter on white.')),
       item('Undo', undo, 'Steps back through moves, deletions and placements.'),
       shared() ? null : item('Discard unsaved changes', async () => {
         if (!confirm('Throw away everything not saved yet, including photos added since the last save?')) return;
