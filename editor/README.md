@@ -27,6 +27,10 @@ It is plain static files: GitHub Pages serves it next to the site, at `/editor/`
   result is the same whichever browser asks. GIF (32 to 255 colours) can be chosen instead and is many times
   larger. On the site without the laptop the browser makes the clip: MP4 in Chrome and Safari; Firefox can
   only record WebM, so GIF comes first there.
+- Photos and clips are moved by dragging, within a row or to another row (an empty one too); a line shows
+  where they will land. With a finger, hold the photo a moment first. Escape puts it back. Undo works.
+- Whole photo rows and paragraphs are moved by dragging the grip (⠿) beside them. It shows next to the row
+  under the mouse; on a phone, tap the row first.
 - Sets which part of a photo shows in its frame ("Reframe"): drag the photo. A photo fills its frame, so at
   first it only moves along the side that overflows. Zoom in (the − and + buttons, two fingers, or the
   mouse wheel) and it moves every way. The file is not changed; the page records the position and zoom.

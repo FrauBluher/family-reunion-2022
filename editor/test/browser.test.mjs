@@ -724,6 +724,80 @@ async function run() {
   await until(async () => (await state()) === 'Saved', 'the letter to load again');
   check((await blocks()).find((b) => b.type === 'row').tiles.length === clips.length, 'the change is still there after a reload');
 
+  {
+  // --- dragging photos within a row and between rows, with a mouse and with a finger
+  // Inside the letter's frame, chromedriver counts from the corner of the window and geckodriver from that of the frame.
+  const [dx, dy] = browser === 'firefox' ? [0, 0] : await js(`const r = document.getElementById('canvas').getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top)];`);
+  const roomy = !phone;
+  const tileRows = () => js(`return top.letterEditor.S.model.blocks.filter((b) => b.type === 'row').map((b) => b.tiles.map((t) => t.src));`);
+  // side: 0 the left edge of the target photo, 1 its right edge. A row without photos is aimed at in the middle.
+  const dragTile = async ([r1, t1], [r2, t2], side, { pointer = 'mouse', escape = false, hold = 500, name = '' } = {}) => {
+    await frame('#canvas');
+    await js(`document.querySelectorAll('.row[data-block]')[arguments[0]].scrollIntoView({ block: 'center' });`, Math.min(r1, r2));
+    const [from, to] = await js(`const rows = document.querySelectorAll('.row[data-block]'), at = (r, t, s) => { const el = rows[r].querySelectorAll('[data-tile]')[t] || rows[r], b = el.getBoundingClientRect(); return [Math.round(b.left + b.width * s), Math.round(b.top + b.height / 2)]; };
+      return [at(arguments[0], arguments[1], 0.5), at(arguments[2], arguments[3], arguments[4] ? 0.85 : 0.15)];`, r1, t1, r2, t2, side);
+    const go = ([x, y], duration) => ({ type: 'pointerMove', origin: 'viewport', x: x + dx, y: y + dy, duration });
+    const act = (actions) => wd('POST', '/actions', { actions: [{ type: 'pointer', id: `drag-${pointer}`, parameters: { pointerType: pointer }, actions }] });
+    const lift = pointer === 'touch' ? [{ type: 'pointerUp', button: 0 }] : [];   // chromedriver forgets a finger between two commands
+    await act([go(from, 0), { type: 'pointerDown', button: 0 }, { type: 'pause', duration: pointer === 'touch' ? hold : 30 }, go([from[0] + 12, from[1] + 4], 60), go(to, 250), ...lift]);
+    if (lift.length) { await frame(null); return null; }
+    const during = await js(`return { ghost: !!document.querySelector('.ed-ghost'), line: !!document.querySelector('.ed-drop:not([hidden])') };`);
+    if (name) { await frame(null); await shot(name); await frame('#canvas'); }
+    if (escape) await press('\uE00C');
+    await act([{ type: 'pointerUp', button: 0 }]);
+    await frame(null);
+    return during;
+  };
+  const unmoved = await blocks(), [[tileA, tileB]] = await tileRows();
+  const during = await dragTile([0, 0], [0, 1], 1, { name: 'drag' });
+  await settled('the moved photo to be saved');
+  const tilesOnPage = () => [...fs.readFileSync(path.join(site, '2026letter.html'), 'utf8').matchAll(/<(?:img|video)[^>]* src="([^"]+)"/g)].map((m) => m[1]);
+  check(during.ghost && during.line && same(await tileRows(), [[tileB, tileA]]) && same(tilesOnPage(), [tileB, tileA]), 'dragging a photo past its neighbour swaps them, on the page too', JSON.stringify([during, await tileRows(), tilesOnPage()]));
+  await dragTile([0, 1], [0, 0], 0, { escape: true });
+  check(same(await tileRows(), [[tileB, tileA]]) && !(await js(`return !!document.getElementById('canvas').contentDocument.querySelector('.ed-ghost, .ed-moving');`)), 'Escape puts a dragged photo back');
+  await js(`top.letterEditor.S.model.blocks.splice(1, 0, { id: 'second', type: 'row', center: true, wrap: false, tiles: [] }); top.letterEditor.render();`);
+  const rowsNow = await tileRows(), empty = rowsNow.findIndex((r) => !r.length), full = 1 - empty;
+  await dragTile([full, 0], [empty, 0], 0);
+  const apart = await tileRows();
+  check(same(apart[empty], [tileB]) && same(apart[full], [tileA]), 'a photo can be dragged into an empty row', JSON.stringify(apart));
+  await dragTile([full, 0], [empty, 0], 0);
+  check(same(await tileRows(), [[tileA, tileB]]), 'dragging the last photo out of a row into another puts it where the line showed and removes the empty row', JSON.stringify(await tileRows()));
+  await dragTile([0, 0], [0, 1], 1, { pointer: 'touch' });
+  check(same(await tileRows(), [[tileB, tileA]]), 'on a touch screen, holding a photo and pulling moves it', JSON.stringify(await tileRows()));
+  await dragTile([0, 0], [0, 1], 1, { pointer: 'touch', hold: 20 });
+  check(same(await tileRows(), [[tileB, tileA]]), 'a quick swipe over a photo does not move it');
+  // Whole rows, by their grip.
+  const kinds = async () => (await blocks()).map((b) => (b.type === 'row' ? 'ROW' : b.html));
+  const dragBlock = async (from, to, pointer, name) => {
+    await frame('#canvas');
+    await js(`document.querySelectorAll('#content > *')[arguments[0]].scrollIntoView({ block: 'center' });`, from);
+    if (pointer === 'touch' || !roomy) await js(`const E = top.letterEditor; E.S.sel = { block: E.S.model.blocks[arguments[0]].id, tile: null }; E.render();`, from);
+    const at = (body, ...a) => js(`const mid = (el) => { const b = el.getBoundingClientRect(); return [Math.round(b.left + b.width / 2), Math.round(b.top + b.height / 2), b.top, b.bottom]; }; ${body}`, ...a);
+    const act = (actions) => wd('POST', '/actions', { actions: [{ type: 'pointer', id: `drag-${pointer}`, parameters: { pointerType: pointer }, actions }] });
+    const go = (x, y, duration) => ({ type: 'pointerMove', origin: 'viewport', x: Math.round(x) + dx, y: Math.round(y) + dy, duration });
+    if (pointer === 'mouse' && roomy) { const [x, y] = await at(`return mid(document.querySelectorAll('#content > *')[arguments[0]]);`, from); await act([go(x, y, 50)]); }
+    const [gx, gy] = await at(`return mid(document.getElementById('ed-grip'));`);
+    const [, , top, bottom] = await at(`return mid(document.querySelectorAll('#content > *')[arguments[0]]);`, to);
+    await act([go(gx, gy, 50), { type: 'pointerDown', button: 0 }, go(gx, gy + (to > from ? 12 : -12), 60), go(gx + 20, to > from ? bottom - 2 : top + 2, 250), ...(pointer === 'touch' ? [{ type: 'pointerUp', button: 0 }] : [])]);
+    if (pointer === 'touch') { await frame(null); return; }
+    if (name) { await frame(null); await shot(name); await frame('#canvas'); }
+    await act([{ type: 'pointerUp', button: 0 }]);
+    await frame(null);
+  };
+  const order1 = await kinds(), rowAt = order1.indexOf('ROW');
+  await dragBlock(rowAt, rowAt - 1, 'mouse', 'drag-row');
+  const order2 = await kinds();
+  const moved = (list, i, j) => { const l = [...list]; l.splice(j, 0, ...l.splice(i, 1)); return l; };
+  check(same(order2, moved(order1, rowAt, rowAt - 1)), 'dragging a photo row by its grip moves the whole row up', JSON.stringify([order1, order2]));
+  await dragBlock(rowAt - 1, rowAt, 'touch');
+  check(same(await kinds(), order1), 'and back down, with a finger', JSON.stringify(await kinds()));
+  await dragBlock(1, 2, 'mouse');
+  check(same(await kinds(), moved(order1, 1, 2)), 'a text row moves the same way', JSON.stringify(await kinds()));
+  for (let i = 0; i < 12 && !same((await blocks()), unmoved); i++) { await js(`document.getElementById('undo').click();`); }
+  check(same(await blocks(), unmoved), 'Undo takes the moves back', JSON.stringify([await blocks(), unmoved]));
+  await settled('the undone moves to be saved');
+  }
+
   // --- dark for whoever edits, unchanged for visitors
   const written = () => fs.readFileSync(path.join(site, '2026letter.html'), 'utf8');
   const lightPage = written();

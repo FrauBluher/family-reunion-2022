@@ -554,6 +554,163 @@ function deleteBackward(p, forward = false) {
   return true;
 }
 
+// Drag a photo to another place in its row or to another row. With a mouse, press and pull; with a finger,
+// hold it a moment first, so that swiping over photos still scrolls the letter. Whole rows and paragraphs
+// move by their grip, which needs no holding.
+function wireTileDrag(d) {
+  const view = d.defaultView;
+  let press = null;     // a photo is held down: { id, touch, x, y, el, row, t, timer }; without t it is the whole row
+  let move = null;      // and is being moved: { ghost, line, to, at }
+  let swallow = false;  // the click a browser sends after the drop
+
+  // The row and the place in it nearest to the pointer, or null away from any row.
+  const target = () => {
+    if (!press.t) {
+      const boxes = S.model.blocks.map((b) => d.querySelector(`[data-block="${b.id}"]`).getBoundingClientRect());
+      let at = boxes.findIndex((b) => press.y < b.top + b.height / 2);
+      if (at < 0) at = boxes.length;
+      const above = boxes[at - 1], below = boxes[at], side = above || below;
+      const y = above && below ? (above.bottom + below.top) / 2 : above ? above.bottom + 4 : below.top - 4;
+      return { to: press.row, at, edge: { x: side.left + 2, top: y - 2, h: 4, w: side.width } };
+    }
+    let best = null;
+    for (const el of d.querySelectorAll('.row[data-block]')) {
+      const r = el.getBoundingClientRect();
+      const off = Math.max(r.top - press.y, press.y - r.bottom, 0);
+      if (off < 30 && (!best || off < best.off)) best = { el, off, r };
+    }
+    const to = best && blockById(best.el.dataset.block);
+    if (!to) return null;
+    const boxes = [...best.el.querySelectorAll('[data-tile]')].map((el) => el.getBoundingClientRect());
+    let at = boxes.findIndex((b) => press.y < b.top || (press.y <= b.bottom && press.x < b.left + b.width / 2));
+    if (at < 0) at = boxes.length;
+    // The line goes at the edge of the photo on whose side the pointer is.
+    const next = boxes[at], prev = boxes[at - 1];
+    const byNext = next && (!prev || press.y >= next.top || press.y > prev.bottom);
+    const edge = byNext ? { x: next.left, top: next.top, h: next.height } : prev ? { x: prev.right, top: prev.top, h: prev.height } : { x: best.r.left + best.r.width / 2, top: best.r.top, h: best.r.height };
+    return { to, at, edge };
+  };
+  const show = () => {
+    move.ghost.style.transform = `translate(${press.x + 10}px, ${press.y + 10}px)`;
+    const hit = target();
+    move.to = hit?.to; move.at = hit?.at;
+    move.line.hidden = !hit;
+    if (hit) move.line.style.cssText = `left:${hit.edge.x - 2}px; top:${hit.edge.top}px; height:${hit.edge.h}px; width:${hit.edge.w || 4}px`;
+  };
+  const begin = () => {
+    const { el } = press;
+    const line = d.createElement('div');
+    line.className = 'ed-drop';
+    const ghost = press.t ? tileGhost(el) : d.createElement('div');
+    if (!press.t) ghost.textContent = press.row.tiles ? `Photo row (${press.row.tiles.length})` : `${el.textContent.trim().slice(0, 40) || 'Empty text'}`;
+    ghost.className = press.t ? 'ed-ghost' : 'ed-ghost ed-ghost-row';
+    d.body.append(ghost, line);
+    move = { ghost, line };
+    gesture = true;                       // other people's changes wait until the drop
+    S.repos = false;
+    el.classList.add('ed-moving');
+    d.documentElement.classList.add('ed-dragging');
+    show();
+    const step = () => {                  // near the top or bottom edge the letter scrolls along
+      if (!move) return;
+      const edge = 70, over = press.y < edge ? press.y - edge : Math.max(0, press.y - (view.innerHeight - edge));
+      if (over) { view.scrollBy(0, clamp(over / 4, -18, 18)); show(); }
+      view.requestAnimationFrame(step);
+    };
+    view.requestAnimationFrame(step);
+  };
+  // A small copy of the photo, as its frame shows it.
+  const tileGhost = (el) => {
+    const media = el.querySelector('img, video');
+    const box = el.getBoundingClientRect();
+    const ghost = d.createElement('canvas');
+    const scale = Math.min(1, 130 / box.width);
+    ghost.width = Math.round(box.width * scale); ghost.height = Math.round(box.height * scale);
+    try {
+      const w = media.naturalWidth || media.videoWidth, ht = media.naturalHeight || media.videoHeight;
+      const fit = Math.max(ghost.width / w, ghost.height / ht);
+      ghost.getContext('2d').drawImage(media, (ghost.width - w * fit) / 2, (ghost.height - ht * fit) / 2, w * fit, ht * fit);
+    } catch { /* not loaded yet: a plain box */ }
+    return ghost;
+  };
+  const end = (drop) => {
+    if (!press) return;
+    clearTimeout(press.timer);
+    const { row, t, el } = press, done = move;
+    press = null; move = null;
+    if (!done) return;
+    done.ghost.remove(); done.line.remove();
+    el.classList.remove('ed-moving');
+    d.documentElement.classList.remove('ed-dragging');
+    gesture = false;
+    swallow = true;
+    setTimeout(() => { swallow = false; }, 350);
+    if (drop && !t && blockById(row.id) === row) dropBlock(row, done.at);
+    else if (drop && t && done.to && blockById(row.id) === row && row.tiles.includes(t)) dropTile(row, t, done.to, done.at);
+    mark();
+  };
+
+  // The grip: beside the row under the mouse, else beside the selected one.
+  const grip = d.createElement('div');
+  grip.id = 'ed-grip';
+  grip.textContent = '⠿';
+  grip.title = 'Drag to move this row';
+  grip.hidden = true;
+  d.body.append(grip);
+  let over = null;
+  const roomy = () => d.getElementById('content').getBoundingClientRect().left >= 34;
+  placeGrip = () => {
+    // Without a margin the grip sits above the row, and the way there leads over other rows: only the selected one has it.
+    const id = (roomy() && over && blockById(over) ? over : null) || S.sel.block;
+    const el = id && d.querySelector(`[data-block="${id}"]`);
+    grip.hidden = !el;
+    if (!el) return;
+    grip.dataset.for = id;
+    const r = el.getBoundingClientRect(), beside = roomy();
+    grip.style.left = `${view.scrollX + (beside ? r.left - 32 : 2)}px`;
+    grip.style.top = `${view.scrollY + Math.max(2 - view.scrollY, beside ? r.top + Math.min(0, (r.height - 28) / 2) : r.top - 30)}px`;
+  };
+  d.addEventListener('pointerover', (e) => {
+    if (e.pointerType !== 'mouse' || move) return;
+    const id = e.target.closest?.('[data-block]')?.dataset.block;
+    if (id && id !== over) { over = id; placeGrip(); }
+  });
+  grip.addEventListener('click', (e) => { e.stopPropagation(); select(grip.dataset.for); });
+
+  d.addEventListener('pointerdown', (e) => {
+    if (press) { end(false); if (!e.isPrimary) return; }   // a second finger: not a move
+    if (e.target === grip && e.button === 0) {
+      const b = blockById(grip.dataset.for);
+      if (!b) return;
+      e.preventDefault();
+      press = { id: e.pointerId, touch: false, x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, el: d.querySelector(`[data-block="${b.id}"]`), row: b };
+      return;
+    }
+    const tileEl = e.target.closest?.('[data-tile]');
+    if (!tileEl || e.button !== 0 || (S.repos && tileEl.dataset.tile === S.sel.tile)) return;
+    const row = blockById(tileEl.closest('[data-block]').dataset.block), t = row?.tiles?.find((x) => x.id === tileEl.dataset.tile);
+    if (!t) return;
+    press = { id: e.pointerId, touch: e.pointerType !== 'mouse', x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, el: tileEl, row, t };
+    if (press.touch) press.timer = setTimeout(() => { navigator.vibrate?.(15); begin(); }, 350);
+  });
+  d.addEventListener('pointermove', (e) => {
+    if (!press || e.pointerId !== press.id) return;
+    press.x = e.clientX; press.y = e.clientY;
+    if (move) return show();
+    if (Math.hypot(press.x - press.x0, press.y - press.y0) < 7) return;
+    if (press.touch) return end(false);   // moved before the hold was over: a swipe
+    (press.t ? press.el : grip).setPointerCapture(e.pointerId);
+    begin();
+  });
+  d.addEventListener('pointerup', (e) => { if (press && e.pointerId === press.id) end(true); });
+  d.addEventListener('pointercancel', () => end(false));
+  for (const where of [d, document]) where.addEventListener('keydown', (e) => { if (e.key === 'Escape' && move) end(false); });
+  d.addEventListener('touchmove', (e) => { if (move) e.preventDefault(); }, { passive: false });
+  // Holding a finger on a picture would otherwise bring up the browser's own menu.
+  d.addEventListener('contextmenu', (e) => { if (move || (press?.touch && e.target.closest?.('[data-tile]'))) e.preventDefault(); });
+  d.addEventListener('click', (e) => { if (swallow) { swallow = false; e.preventDefault(); e.stopImmediatePropagation(); } }, true);
+}
+
 function wireFrame() {
   const d = doc();
   for (const type of ['keydown', 'pointerdown', 'input', 'wheel', 'touchmove']) for (const where of [d, document]) where.addEventListener(type, () => { lastTouch = Date.now(); }, { passive: true, capture: true });
@@ -616,6 +773,8 @@ function wireFrame() {
       focusText(next.id);
     } else if ((e.key === 'Backspace' || e.key === 'Delete') && deleteBackward(p, e.key === 'Delete')) e.preventDefault();
   });
+
+  wireTileDrag(d);
 
   // "Reframe": drag a selected picture inside its frame to choose which part shows. Two fingers
   // or the mouse wheel zoom in, which gives the picture room to move the other way too.
@@ -682,6 +841,8 @@ function wireFrame() {
 
 // True while a finger or the mouse is dragging a photo in Reframe: other people's changes wait.
 let gesture = false;
+// Puts the grip that moves a whole row beside the row it belongs to; set once the canvas is there.
+let placeGrip = () => {};
 
 // How far, in pixels, a picture can slide inside its frame at this zoom: [across, down].
 function reframeRoom(img, zoom) {
@@ -776,6 +937,41 @@ function removeTile() {
   changed();
   toast('Photo moved back to the tray');
 }
+// Take a photo out of one row and put it into another, at a place; both rows get the width that fits.
+function hop(row, t, other, at) {
+  const a = row.tiles.length, b = other.tiles.length;
+  row.tiles.splice(row.tiles.indexOf(t), 1);
+  other.tiles.splice(at, 0, t);
+  if (t.cls !== 'col45') t.cls = other.tiles.find((x) => x !== t && x.cls !== 'col45')?.cls || classFor(b + 1);
+  refit(row, a);
+  refit(other, b);
+  S.sel = { block: other.id, tile: t.id };
+}
+// Put a whole block (a photo row, a paragraph) before the at-th block, counted with it still in place.
+function dropBlock(b, at) {
+  const i = blockIndex(b.id);
+  if (i < 0 || at === i || at === i + 1) return;
+  snapshot();
+  S.model.blocks.splice(i, 1);
+  S.model.blocks.splice(at > i ? at - 1 : at, 0, b);
+  S.sel = { block: b.id, tile: null };
+  changed();
+}
+// Put a photo where it was dropped: before the at-th photo of a row, counted with the photo still in place.
+function dropTile(row, t, other, at) {
+  const i = row.tiles.indexOf(t);
+  if (row === other && (at === i || at === i + 1)) return;
+  snapshot();
+  if (row === other) {
+    row.tiles.splice(i, 1);
+    row.tiles.splice(at > i ? at - 1 : at, 0, t);
+    S.sel = { block: row.id, tile: t.id };
+  } else {
+    hop(row, t, other, at);
+    if (!row.tiles.length) S.model.blocks.splice(blockIndex(row.id), 1);   // its last photo left
+  }
+  changed();
+}
 function moveTile(delta) {
   const row = selBlock(), t = selTile();
   if (!t) return;
@@ -788,13 +984,7 @@ function moveTile(delta) {
     // Past the end of a row: hop to the neighbouring row of photos.
     const other = S.model.blocks[blockIndex(row.id) + delta];
     if (!other || other.type !== 'row') { S.undo.pop(); return toast(delta < 0 ? 'Already first' : 'Already last'); }
-    const a = row.tiles.length, b = other.tiles.length;
-    row.tiles.splice(i, 1);
-    if (delta < 0) other.tiles.push(t); else other.tiles.unshift(t);
-    if (t.cls !== 'col45') t.cls = other.tiles.find((x) => x !== t && x.cls !== 'col45')?.cls || classFor(b + 1);
-    refit(row, a);
-    refit(other, b);
-    S.sel = { block: other.id, tile: t.id };
+    hop(row, t, other, delta < 0 ? other.tiles.length : 0);
   }
   changed();
 }
@@ -1065,7 +1255,7 @@ function renderBar() {
       btn('Edit', () => { const html = prompt('HTML for this spot:', b.html); if (html !== null) { snapshot(); b.html = html.trim() || '<br>'; changed(); } }),
       gap(), ...moves, btn('Delete', deleteBlock), gap(), ...adds];
   } else {
-    items = [h('span.ctx', {}, 'Add'), ...adds, h('span.hint', {}, 'or tap anything in the letter')];
+    items = [h('span.ctx', {}, 'Add'), ...adds, h('span.hint', {}, 'or tap anything in the letter · drag photos and ⠿ to move them')];
   }
   bar.replaceChildren(...items);
   const ctx = items[0].textContent;
@@ -1721,6 +1911,7 @@ function announce() {
 function placeOthers() {
   const d = doc(), layer = d?.getElementById('ed-others');
   if (!layer) return;
+  placeGrip();
   const marks = [];
   const view = d.defaultView;
   for (const [by, who] of others) {

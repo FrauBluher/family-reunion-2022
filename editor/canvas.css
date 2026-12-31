@@ -10,6 +10,7 @@ p[data-block] { outline: none; min-height: 1.2em; cursor: text; }
 p[data-block]:empty::before { content: 'Write here…'; color: #9a9a9a; }
 
 .row[data-block] { cursor: pointer; }
+.row[data-block], .row[data-block] * { touch-action: pan-y pinch-zoom; }   /* swiping sideways over photos would make some browsers go back a page */
 .row.ed-empty {
   display: flex; align-items: center; justify-content: center;
   height: 6em; border: 1px dashed #b5b5b5; color: #777;
@@ -20,7 +21,7 @@ p[data-block]:empty::before { content: 'Write here…'; color: #9a9a9a; }
 .ed-sel { outline: 2px solid #2596be; }
 [data-tile].ed-sel { outline-offset: -2px; }
 .ed-repos { outline-style: dashed; }
-.ed-repos img, .ed-repos video { cursor: grab; touch-action: none; }
+.row[data-block] .ed-repos img, .row[data-block] .ed-repos video { cursor: grab; touch-action: none; }
 
 .ed-note {
   margin: 4px 0; padding-left: 6px; border-left: 2px solid #ddd;
@@ -45,3 +46,19 @@ html[data-theme="dark"] :is(a, a:visited, a:hover) { color: #62bddd; }
 html[data-theme="dark"] :is([data-tile] img, [data-tile] video) { background-color: #2b292e; }
 html[data-theme="dark"] .row.ed-empty { border-color: #5d5962; color: #a5a1a9; }
 html[data-theme="dark"] .ed-note { border-color: #454248; color: #a5a1a9; }
+
+/* A photo on its way to another place: it fades where it was, a small copy follows the pointer, a line shows where it lands. */
+[data-tile] a, [data-tile] img, [data-tile] video { -webkit-touch-callout: none; }
+.ed-moving { opacity: .35; }
+.ed-dragging, .ed-dragging * { cursor: grabbing !important; user-select: none; -webkit-user-select: none; }
+.ed-ghost { position: fixed; left: 0; top: 0; z-index: 5; border-radius: 4px; opacity: .9; background: #888; box-shadow: 0 4px 16px rgb(0 0 0 / .4); pointer-events: none; }
+.ed-drop { position: fixed; z-index: 4; width: 4px; border-radius: 2px; background: #2596be; box-shadow: 0 0 0 1px #fff; pointer-events: none; }
+.ed-drop[hidden] { display: none; }
+.ed-ghost-row { padding: 6px 10px; max-width: 240px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; background: #2c2a2d; color: #fff; font: 13px/1.3 system-ui, sans-serif; }
+#ed-grip {
+  position: absolute; z-index: 3; width: 28px; height: 28px; border-radius: 6px; background: #f4f3f5; color: #6b686d; border: 1px solid #d9d7da; box-sizing: border-box;
+  font: 18px/26px system-ui, sans-serif; text-align: center; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none;
+}
+#ed-grip[hidden], .ed-dragging #ed-grip { opacity: 0; pointer-events: none; }
+html[data-theme="dark"] #ed-grip { background: #2b292e; color: #a5a1a9; border-color: #454248; }
+@media (pointer: coarse) { #ed-grip { width: 40px; line-height: 26px; } }
