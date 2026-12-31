@@ -830,7 +830,7 @@ async function editAsset(path) {
   const nameLocked = !shared() && S.published.has(path);
   let out;
   try {
-    if (original && source.kind === 'video') out = await editVideo({ blob: original, name, params: meta.params, nameLocked });
+    if (original && source.kind === 'video') out = await editVideo({ blob: original, name, params: meta.params, nameLocked, cut: cutOnLaptop(source) });
     else if (isClip) return toast(shared() ? 'The video this clip came from has not reached the laptop yet. Try again in a moment, or add the video again.' : 'The video this clip came from is not on this device. Add the video again to cut a new clip.', 'error');
     else if (original) out = await editImage({ blob: original, name, params: meta.params, nameLocked });
     else out = await editImage({ blob: await blobFor(path), name, params: {}, nameLocked });
@@ -896,6 +896,20 @@ async function sourceMedia(source) {
   return res.blob();
 }
 
+const arrived = (source) => Boolean(source.sent || S.sources.get(source.id)?.sent);
+// Wait until the laptop has the original.
+async function arrival(source, otherwise) {
+  for (const until = Date.now() + 180000; !arrived(source);) {
+    if (Date.now() > until || !S.sources.has(source.id)) throw new Error(otherwise);
+    await sleep(300);
+  }
+}
+// Clips are cut on the laptop when there is one: the same H.264 file whichever browser asks.
+const cutOnLaptop = (source) => (!shared() ? null : async (how) => {
+  await arrival(source, 'The video has not reached the laptop yet. Try again when the header says Saved.');
+  return S.store.cutClip(S.year, source.id, how);
+});
+
 // The same, in a form this browser can really show. A phone's HEVC or HDR video plays as black in many
 // browsers; the laptop then converts it (once, with ffmpeg) and that copy is used instead.
 async function videoFor(source, quietly = false) {
@@ -906,15 +920,11 @@ async function videoFor(source, quietly = false) {
   if (source.readable) return media;
   const cannot = 'This browser cannot read the picture of this video';
   if (!shared()) throw new Error(`${cannot}. Cut the clip in the browser of the phone that took it.`);
-  const arrived = () => source.sent || S.sources.get(source.id)?.sent;
-  if (!arrived()) {
-    const later = new Error(`${cannot}. The laptop can convert it once it has arrived there: try again when the header says Saved.`);
-    if (quietly) throw later;
+  if (!arrived(source)) {
+    const later = `${cannot}. The laptop can convert it once it has arrived there: try again when the header says Saved.`;
+    if (quietly) throw new Error(later);
     toast('This browser cannot read this video as it is. The laptop converts it as soon as it has arrived there.');
-    for (const until = Date.now() + 120000; !arrived();) {
-      if (Date.now() > until || !S.sources.has(source.id)) throw later;
-      await sleep(300);
-    }
+    await arrival(source, later);
   }
   if (!quietly) toast('This browser cannot read this video as it is. The laptop is converting it; a long video takes a minute.');
   const url = S.store.proxyUrl(S.year, source.id);
@@ -929,7 +939,7 @@ async function clipSource(source) {
   clipping = true;
   let out;
   try {
-    out = await editVideo({ blob: await videoFor(source), name: slug(source.name), params: {} });
+    out = await editVideo({ blob: await videoFor(source), name: slug(source.name), params: {}, cut: cutOnLaptop(source) });
   } catch (err) { toast(err.message, 'error'); return null; } finally { clipping = false; }
   if (!out) return null;
   const path = freePath(out.name, out.ext);

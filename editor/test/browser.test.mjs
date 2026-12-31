@@ -241,12 +241,13 @@ async function clipVideo(file, name, asVideo) {
   };
   let ext = 'gif';
   if (asVideo) {
-    await choose('format', 'video');
+    check(await js(`return [...document.querySelectorAll('dialog[open]')].pop().querySelector('[name=format]').value;`) === 'video', 'a new clip is an H.264 video unless GIF is chosen');
     const line = await preview();
-    ext = line.startsWith('MP4') ? 'mp4' : 'webm';
-    check(/^(MP4|WebM) video · 160 × 120 · 30 frames · [\d.]+ KB/.test(line), `a ${kind} video previews as a small looping video with its size`, line);
+    ext = 'mp4';
+    check(/^MP4 video · 160 × 120 · 30 frames · [\d.]+ KB/.test(line), `a ${kind} video previews as a small looping video with its size`, line);
     check(await js(`const v = document.querySelector('dialog[open] .clip-result video'); return !!v && v.loop && v.muted;`), 'the preview plays the video result itself');
   } else {
+    await choose('format', 'gif');
     const full = await preview();
     check(/^GIF · 160 × 120 · 30 frames · [\d.]+ KB$/.test(full) && !(await js(`return document.querySelector('dialog[open] .clip-result').textContent.includes('null');`)), `a ${kind} video previews as a GIF with its size`, full);
     await click(await button('//dialog[@open]', 'Adjust'));
@@ -612,7 +613,7 @@ async function run() {
   console.log(`  note  this browser records clips as: ${records || 'GIF only'}`);
   const clips = [];
   if (media.clips.webm) clips.push(await clipVideo(media.clips.webm, 'porch_webm', false));
-  if (media.clips.mp4 && playsMp4) clips.push(await clipVideo(media.clips.mp4, 'porch_mp4', !!records));
+  if (media.clips.mp4 && playsMp4) clips.push(await clipVideo(media.clips.mp4, 'porch_mp4', true));
   else console.log(`  note  phone-style MP4 video was not tried: ${media.clips.mp4 ? 'this browser cannot play H.264 here' : 'this ffmpeg cannot make one'}`);
 
   // --- a video waiting in the tray shows a still from it, not just its name
@@ -677,6 +678,8 @@ async function run() {
       await v.play(); let last = 0, wrapped = false; const end = Date.now() + 12000;
       while (!wrapped && Date.now() < end) { await new Promise((r) => setTimeout(r, 40)); if (v.currentTime < last - 0.3) wrapped = true; last = v.currentTime; }
       v.remove(); return wrapped;`, clip);
+    const codec = execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_name,pix_fmt', '-of', 'csv=p=0', path.join(site, clip)]).toString().trim();
+    check(codec === 'h264,yuv420p', 'it is H.264 and nothing else, with no sound', codec);
     check(loops, 'the saved video plays and loops from the folder');
   }
   check(fs.readFileSync(path.join(site, 'index.html'), 'utf8') === fs.readFileSync(path.join(repo, 'index.html'), 'utf8'), 'the home page is left alone until the letter is linked');
@@ -786,8 +789,8 @@ async function run() {
     await until(async () => (await sheetTitle()) === 'Photos and clips', 'the clip to be placed');
     await click(await button('//dialog[@open]', 'Done'));
     await settled('the phone video clip to be saved');
-    const made = path.join(site, '2026pics/20260704_120000.gif');
-    const bright = fs.existsSync(made) ? Number(execFileSync('ffprobe', ['-v', 'error', '-f', 'lavfi', '-i', `movie=${made},signalstats`, '-show_entries', 'frame_tags=lavfi.signalstats.YMAX', '-of', 'csv=p=0', '-read_intervals', '%+#1']).toString().trim().split('\n')[0]) : -1;
+    const made = path.join(site, '2026pics/20260704_120000.mp4');
+    const bright = fs.existsSync(made) ? parseFloat(execFileSync('ffprobe', ['-v', 'error', '-f', 'lavfi', '-i', `movie=${made},signalstats`, '-show_entries', 'frame_tags=lavfi.signalstats.YMAX', '-of', 'csv=p=0', '-read_intervals', '%+#1']).toString().trim().split('\n')[0]) : -1;
     check(bright > 60, 'a clip cut from a 10 bit HEVC phone video shows the picture, not black', `brightest point ${bright}`);
   }
 

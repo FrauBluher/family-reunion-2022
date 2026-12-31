@@ -8,7 +8,7 @@ It is plain static files: GitHub Pages serves it next to the site, at `/editor/`
 - Shows a letter exactly as the site draws it (same `letters.css`). Tap text to write; tap a photo to change it.
 - Adds photos and videos from the device. A photo is shrunk to at most 1600 × 1200 and saved as a JPEG,
   which also strips the camera's metadata (location included). A video is trimmed to the seconds you
-  choose, cropped, and saved as a looping GIF 500 pixels wide, like the earlier letters.
+  choose, cropped, and saved as a silent looping video (or GIF) 500 pixels wide.
 - A placed photo or clip can be edited again: select it and press **Edit**, or tap it twice. Photos can be
   cropped, turned, and given a size (800 to 2400 pixels wide) and a JPEG quality. The editor shows the
   result at actual size, with its file size, before you use it.
@@ -22,9 +22,11 @@ It is plain static files: GitHub Pages serves it next to the site, at `/editor/`
   the laptop, or without ffmpeg on it, the editor says so and refuses to save a black clip.
 - A clip can play slower or faster than the video it is cut from (¼ speed to 8× faster). The speed is
   part of the saved file; faster clips have fewer frames and are smaller.
-- A clip is previewed before it is placed, with its file size. Choose GIF (with 32 to 255 colours) or a
-  small silent looping video, which is many times smaller. The video is MP4 where the browser can record
-  it (Chrome, Safari) and WebM otherwise (Firefox); WebM does not play on iPhones older than iOS 17.4.
+- A clip is previewed before it is placed, with its file size. It is saved as a small silent looping video,
+  H.264 MP4, which every browser and phone plays; the laptop cuts it from the original with ffmpeg, so the
+  result is the same whichever browser asks. GIF (32 to 255 colours) can be chosen instead and is many times
+  larger. On the site without the laptop the browser makes the clip: MP4 in Chrome and Safari; Firefox can
+  only record WebM, so GIF comes first there.
 - Sets which part of a photo shows in its frame ("Reframe"): drag the photo. A photo fills its frame, so at
   first it only moves along the side that overflows. Zoom in (the − and + buttons, two fingers, or the
   mouse wheel) and it moves every way. The file is not changed; the page records the position and zoom.

@@ -168,6 +168,12 @@ export class LocalStore {
   sourceUrl(year, id) { return `/api/work/source?year=${year}&id=${id}`; }
   // The same video converted on the laptop into a form every browser can read.
   proxyUrl(year, id) { return `/api/work/proxy?year=${year}&id=${id}`; }
+  // A clip cut on the laptop, as H.264 MP4. c: start, end, x, y, w, h (shares of the picture), width, height, fps, speed, crf.
+  async cutClip(year, id, c) {
+    const res = await fetch(`/api/work/clip?${new URLSearchParams({ year, id, ...c })}`, { method: 'POST' }).catch(() => { throw new Error('The laptop could not be reached.'); });
+    if (!res.ok) throw new Error(`The laptop ${await res.text()} GIF works without it.`);
+    return res.blob();
+  }
   putPoster(year, id, blob, seconds = 0) { return this.send('PUT', `/api/work/poster?year=${year}&id=${id}&seconds=${Math.round(seconds * 10) / 10}`, blob, 'image/jpeg'); }
   posterUrl(year, id) { return `/api/work/poster?year=${year}&id=${id}`; }
 

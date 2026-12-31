@@ -1,5 +1,5 @@
 // Turning raw photos and videos into the files the page shows:
-// a cropped, resized JPEG for a photo; a trimmed, cropped GIF for a video.
+// a cropped, resized JPEG for a photo; a trimmed, cropped H.264 video or GIF for a video.
 
 import { h, sheet, slug, fmtBytes, fmtTime, clamp, toast } from './util.js';
 import { createCropper } from './cropper.js';
@@ -12,8 +12,9 @@ export const DEFAULTS = {
 // A photo is shrunk to fit a 4:3 box this wide.
 const PHOTO_SIZES = [['Small', 800], ['Medium', 1200], ['Standard', 1600], ['Large', 2400]];
 const GIF_COLOURS = [['Full colour', 255], ['128 colours', 128], ['64 colours', 64], ['32 colours', 32]];
-// Bits per pixel per frame for a clip saved as video.
+// Bits per pixel per frame for a clip saved as video, and the matching x264 quality on the laptop.
 const VIDEO_QUALITY = [['Small file', 0.05], ['Balanced', 0.1], ['Sharp', 0.22]];
+const CRF = { 0.05: 29, 0.1: 25, 0.22: 20 };
 // What this browser can record, most widely playable first. MP4 plays on every phone; WebM needs a recent iPhone.
 const VIDEO_TYPES = ['video/mp4;codecs=avc1.42E01E', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
 export function videoType() {
@@ -265,8 +266,15 @@ async function recordFrames(frames, width, height, fps, type, bitsPerSecond, onP
 }
 
 // Step through the chosen stretch of a video, then write it as a looping GIF or a small silent video.
-export async function bakeClip(video, params, onProgress = () => {}) {
+// cut: how to have the laptop make the video, where there is one.
+export async function bakeClip(video, params, onProgress = () => {}, cut = null) {
   const crop = params.crop || FULL;
+  if (params.format === 'video' && cut) {
+    const { width, height, frames } = clipSize(video, params);
+    onProgress('The laptop is making the clip…', undefined);
+    const blob = await cut({ start: params.start, end: params.end, ...crop, width, height, fps: params.fps || DEFAULTS.clip.fps, speed: params.speed || 1, crf: CRF[params.quality] || CRF[0.1] });
+    return { blob, width, height, frames, ext: 'mp4' };
+  }
   const fps = params.fps || DEFAULTS.clip.fps;
   const speed = params.speed || 1;
   const { width, height, frames: count } = clipSize(video, params);
@@ -418,7 +426,7 @@ export async function editImage({ blob, name, params = {}, nameLocked = false })
 }
 
 // Video editor: pick the stretch to keep, crop it, make a GIF.
-export async function editVideo({ blob, name, params = {}, nameLocked = false }) {
+export async function editVideo({ blob, name, params = {}, nameLocked = false, cut = null }) {
   const video = await openVideo(blob);
   const D = video.duration;
   let start = clamp(params.start ?? 0, 0, D);
@@ -435,10 +443,13 @@ export async function editVideo({ blob, name, params = {}, nameLocked = false })
     const width = h('input', { type: 'number', min: 120, max: 800, step: 10, value: params.width || DEFAULTS.clip.width, inputMode: 'numeric' });
     const fps = h('select', {}, ...[10, 15, 20].map((n) => h('option', { value: n, selected: n === (params.fps || DEFAULTS.clip.fps) }, `${n} per second`)));
     const speed = h('select', { name: 'speed', 'aria-label': 'Speed' }, ...SPEEDS.map(([label, n]) => h('option', { value: n, selected: n === (params.speed || 1) }, label)));
-    const type = videoType();
+    const type = cut ? 'video/mp4' : videoType();
+    const mp4 = Boolean(type?.includes('mp4'));
+    // H.264 plays everywhere and is many times smaller than a GIF, so it comes first wherever it can be made.
+    const chosen = params.format || (mp4 ? 'video' : 'gif');
     const format = h('select', { name: 'format', 'aria-label': 'Format' },
-      h('option', { value: 'gif', selected: params.format !== 'video' }, 'GIF (plays everywhere)'),
-      type ? h('option', { value: 'video', selected: params.format === 'video' }, `Video, ${type.includes('mp4') ? 'MP4' : 'WebM'} (much smaller)`) : null);
+      type ? h('option', { value: 'video', selected: chosen === 'video' }, mp4 ? 'Video, H.264 MP4 (small)' : 'Video, WebM (small, not on older iPhones)') : null,
+      h('option', { value: 'gif', selected: chosen !== 'video' }, 'GIF (large)'));
     const colors = h('select', { name: 'colors', 'aria-label': 'Colours' }, ...GIF_COLOURS.map(([label, n]) => h('option', { value: n, selected: n === (params.colors || 255) }, label)));
     const dither = h('input', { type: 'checkbox', name: 'dither', checked: params.dither !== false });
     const sharpness = h('select', { name: 'quality', 'aria-label': 'Video quality' }, ...VIDEO_QUALITY.map(([label, q]) => h('option', { value: q, selected: q === (params.quality || VIDEO_QUALITY[1][1]) }, label)));
@@ -519,7 +530,7 @@ export async function editVideo({ blob, name, params = {}, nameLocked = false })
         progress.hidden = false;
         const next = current();
         try {
-          const out = await bakeClip(video, next, (text, frac) => { info.textContent = text; progress.value = frac; });
+          const out = await bakeClip(video, next, (text, frac) => { info.textContent = text; if (frac === undefined) progress.removeAttribute('value'); else progress.value = frac; }, cut);
           made = { out, next, url: URL.createObjectURL(out.blob) };
           const shown = out.ext === 'gif' ? h('img', { src: made.url, alt: 'The clip as it will be saved' })
             : h('video', { src: made.url, autoplay: true, loop: true, muted: true, playsInline: true });

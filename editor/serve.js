@@ -135,6 +135,16 @@ async function makeProxy(from, to) {
   await fs.rename(`${to}.new`, to);
 }
 
+// Cut a clip from an original as a silent H.264 MP4, which every browser and phone plays. All numbers are
+// checked by the caller. Metadata (the place it was filmed, for one) is left out.
+let cuts = 0;
+async function cutClip(from, to, c) {
+  const crop = `crop=iw*${c.w}:ih*${c.h}:iw*${c.x}:ih*${c.y}`;
+  await run('ffmpeg', ['-v', 'error', '-y', '-ss', `${c.start}`, '-t', `${c.end - c.start}`, '-i', from, '-map', '0:v:0', '-an', '-map_metadata', '-1', '-map_chapters', '-1',
+    '-vf', `${crop},setpts=(PTS-STARTPTS)/${c.speed},fps=${c.fps},scale=${c.width}:${c.height}:flags=lanczos,setsar=1,format=yuv420p`,
+    '-c:v', 'libx264', '-profile:v', 'main', '-preset', 'slow', '-crf', `${c.crf}`, '-movflags', '+faststart', '-f', 'mp4', to]);
+}
+
 // Originals: kept beside the site, not in it. /api/work/…?year=2026
 async function workApi(req, res, url, name) {
   const year = url.searchParams.get('year') || '', by = url.searchParams.get('by') || '';
@@ -161,6 +171,23 @@ async function workApi(req, res, url, name) {
       await fs.stat(to).catch(() => { proxies.set(to, proxies.get(to) || makeProxy(from, to).finally(() => proxies.delete(to))); return proxies.get(to); });
       return await sendFile(req, res, to, await fs.stat(to), { 'Content-Type': 'video/mp4' });
     } catch (err) { return send(res, 501, `The laptop could not convert this video: ${err.message}`); }
+  }
+
+  if (name === 'work/clip' && req.method === 'POST') {
+    const id = url.searchParams.get('id') || '';
+    if (!ID.test(id) || !w.data.sources[id]) return send(res, 404, 'The video has not reached the laptop yet.');
+    const c = {};
+    const limits = { start: [0, 1e5], end: [0, 1e5], x: [0, 1], y: [0, 1], w: [0.01, 1], h: [0.01, 1], width: [2, 1920], height: [2, 1920], fps: [1, 60], speed: [0.1, 16], crf: [15, 40] };
+    for (const [key, [low, high]] of Object.entries(limits)) {
+      c[key] = Number(url.searchParams.get(key) || NaN);
+      if (!(c[key] >= low && c[key] <= high)) return send(res, 400, `Not a usable ${key}.`);
+    }
+    if (!(c.end > c.start) || c.width % 2 || c.height % 2) return send(res, 400, 'Not a usable clip.');
+    const proxy = path.join(workDir, year, `${id}.proxy.mp4`), out = path.join(workDir, year, `cut-${process.pid}-${++cuts}.mp4`);
+    try {
+      await cutClip(await fs.stat(proxy).then(() => proxy, () => path.join(workDir, year, `${id}.original`)), out, c);
+      return send(res, 200, await fs.readFile(out), { 'Content-Type': 'video/mp4' });
+    } catch (err) { return send(res, 501, `could not cut the clip: ${err.message}`); } finally { await fs.rm(out, { force: true }); }
   }
 
   if (name === 'work/meta') {
