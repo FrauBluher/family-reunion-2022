@@ -38,6 +38,7 @@ It is plain static files: GitHub Pages serves it next to the site, at `/editor/`
   it arrives (so nothing moves), and each photo shows a tiny blurred stand-in until it has loaded. Photos
   load top to bottom as the reader reaches them. Clips wait until the page and its first photos are in,
   then start one at a time from the top. The stand-ins live in the page itself, about 1 KB a picture.
+- Every photo and clip on the page is a link to its own file, as in the earlier letters: a click opens it large.
 - The header shows what the letter weighs as it stands ("Page 2.4 MB"): the page, its style sheet and every
   picture and clip placed in it. It changes as you work, before anything is saved. Tap it for the list,
   largest first, and tap an entry to edit it; earlier letters are shown for comparison.

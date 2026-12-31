@@ -130,7 +130,7 @@ export function tileHtml(t) {
     const label = t.alt ? ` aria-label="${esc(t.alt)}"` : '';
     const poster = t.ph ? ` poster="${esc(t.ph)}"` : '';
     // No autoplay: the script at the foot of the page starts the clips, after everything else, in order.
-    return `        <div class="${esc(t.cls)}">\n            <video${style} src="${esc(t.src)}"${poster}${label} preload="none" loop muted playsinline></video>\n        </div>`;
+    return `        <div class="${esc(t.cls)}">\n            <a href="${esc(t.href || t.src)}"><video${style} src="${esc(t.src)}"${poster}${label} preload="none" loop muted playsinline></video></a>\n        </div>`;
   }
   const alt = t.alt ? ` alt="${esc(t.alt)}"` : '';
   const img = `<img${style} src="${esc(t.src)}"${alt} loading="lazy" decoding="async">`;

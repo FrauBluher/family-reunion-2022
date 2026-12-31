@@ -673,7 +673,7 @@ async function run() {
       continue;
     }
     check(g.width === 160 && g.height === 120 && g.frames >= 20 && g.frames <= 34, `${clip} is a 160 × 120 video of about 30 frames`, JSON.stringify(g));
-    check(new RegExp(`<video src="${clip}" poster="data:image/jpeg;base64,[A-Za-z0-9+/=]+" preload="none" loop muted playsinline></video>`).test(page), 'the letter shows it as a silent looping video with a stand-in', page.match(/<video[^>]{0,120}/)?.[0]);
+    check(new RegExp(`<a href="${clip}"><video src="${clip}" poster="data:image/jpeg;base64,[A-Za-z0-9+/=]+" preload="none" loop muted playsinline></video></a>`).test(page), 'the letter shows it as a silent looping video with a stand-in', page.match(/<video[^>]{0,120}/)?.[0]);
     const loops = await jsAsync(`const v = document.createElement('video'); v.muted = true; v.loop = true; v.src = '/' + arguments[0]; document.body.append(v);
       await v.play(); let last = 0, wrapped = false; const end = Date.now() + 12000;
       while (!wrapped && Date.now() < end) { await new Promise((r) => setTimeout(r, 40)); if (v.currentTime < last - 0.3) wrapped = true; last = v.currentTime; }
@@ -699,6 +699,8 @@ async function run() {
     return { same: JSON.stringify(early) === JSON.stringify(boxes()), photos: document.images.length, loaded: [...document.images].filter((i) => i.naturalWidth).length,
       clips: clips.length, playing: clips.filter((v) => !v.paused && v.currentTime > 0).length, backed: [...document.images].every((i) => getComputedStyle(i).backgroundImage.startsWith('url("data:image/jpeg')), heights: early.map((b) => b[1]).filter((x) => !x).length };`);
   check(served.same && served.heights === 0 && served.photos === served.loaded && served.backed, 'on the served page nothing moves while the pictures load, and each photo has its stand-in behind it', JSON.stringify(served));
+  const opens = await js(`return [...document.querySelectorAll('.row img, .row video')].map((m) => { m.scrollIntoView({ block: 'center' }); const c = m.getBoundingClientRect(), a = document.elementFromPoint(c.left + c.width / 2, c.top + c.height / 2)?.closest('a'); return !!a && a.href === new URL(m.getAttribute('src'), location.href).href; });`);
+  check(opens.length === clips.length + 1 && opens.every(Boolean), 'on the served page a click on any photo or clip opens its file', JSON.stringify(opens));
   check(served.clips === clips.filter((c) => !c.endsWith('.gif')).length && served.playing === served.clips, 'the clips start by themselves once the page has loaded', JSON.stringify(served));
 
   // --- reading it back, and old letters
