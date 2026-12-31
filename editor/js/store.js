@@ -105,6 +105,12 @@ export class LocalStore {
 
   async check() { return this.info; }
 
+  // Has the editor itself been updated since this window loaded it?
+  async outdated() {
+    const now = await (await fetch('/api/ping', { cache: 'no-store' })).json();
+    return Boolean(now.code) && now.code !== this.info.code;
+  }
+
   async list(dir) {
     const res = await fetch(`/api/list?dir=${encodeURIComponent(dir)}`, { cache: 'no-store' });
     const files = res.ok ? await res.json() : [];
@@ -126,7 +132,7 @@ export class LocalStore {
   async send(method, url, body, type) {
     let res;
     try {
-      res = await fetch(`${url}${url.includes('?') ? '&' : '?'}by=${this.me}`, { method, body, headers: type ? { 'Content-Type': type } : undefined });
+      res = await fetch(`${url}${url.includes('?') ? '&' : '?'}by=${this.me}&code=${this.info.code || ''}`, { method, body, headers: type ? { 'Content-Type': type } : undefined });
     } catch { throw new Error('The laptop could not be reached.'); }
     if (res.status === 409) throw Object.assign(new Error('Someone else saved first.'), { conflict: true });
     if (!res.ok) throw new Error(`The laptop said ${res.status}: ${await res.text()}`);

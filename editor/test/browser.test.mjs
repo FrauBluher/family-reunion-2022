@@ -352,6 +352,40 @@ async function together(url, jpg) {
   await js(`const E = top.letterEditor; E.S.model.blocks = E.S.model.blocks.filter((b) => b.id !== 'waiting'); E.render();`);
   await use(first);
 
+  // Text rows deleted in one window stay deleted, whichever way, with an empty row waiting in the other.
+  await use(second);
+  await js(`const E = top.letterEditor, bs = E.S.model.blocks; bs.splice(2, 0, { id: 'waiting', type: 'row', center: true, wrap: false, tiles: [] }); E.render();`);
+  await use(first);
+  const textsBefore = await texts();
+  for (const [how, words] of [['button', 'Delete me.'], ['backspace', ''], ['delete', '']]) {
+    await js(`document.getElementById('canvas').contentDocument.querySelectorAll('#content p[data-block]')[1].focus();`);
+    await click(await button('//nav[@id="bar"]', '+ Text'));
+    if (words) { await frame('#canvas'); await typeKeys(words); await frame(null); }
+    await settledBoth();
+    const added = (await texts()).length === textsBefore.length + 1;
+    if (how === 'button') await click(await button('//nav[@id="bar"]', 'Delete'));
+    else { await frame('#canvas'); await press(how === 'delete' ? '\uE017' : KEY.backspace); await frame(null); }
+    await settledBoth();
+    const here = await texts();
+    await use(second);
+    const there = await texts();
+    await use(first);
+    check(added && same(here, textsBefore) && same(there, textsBefore), `a text row deleted with ${how === 'button' ? 'the Delete button' : `the ${how} key`} stays deleted in both windows`, JSON.stringify({ added, textsBefore, here, there }));
+  }
+  await use(second);
+  await js(`const E = top.letterEditor; E.S.model.blocks = E.S.model.blocks.filter((b) => b.id !== 'waiting'); E.render();`);
+  await use(first);
+
+  // An old window may not write the letter; after an update, windows load the new editor themselves.
+  const refused = await jsAsync(`const r = await fetch('/api/file?path=2026letter.html&by=oldwindow', { method: 'PUT', body: 'old' }); return [r.status, await r.text()];`);
+  check(refused[0] === 426 && refused[1].includes('Reload') && !pageOnDisk().startsWith('old'), 'a window with an old version of the editor cannot overwrite the letter', JSON.stringify(refused));
+  await use(second);
+  await js(`window.beforeUpdate = true;`);
+  fs.appendFileSync(path.join(site, 'editor/editor.css'), '\n');
+  await until(async () => (await js(`document.dispatchEvent(new Event('visibilitychange')); return !window.beforeUpdate && !!window.letterEditor;`).catch(() => false)) && (await state()) === 'Saved', 'the window to load the updated editor', 40000);
+  check(same(await texts(), textsBefore), 'after an update an idle window loads the new editor by itself, with the letter as it was');
+  await use(first);
+
   // A new photo added in the second window reaches the first one's tray while it is open.
   await use(first);
   await click(await css('#media'));
@@ -739,10 +773,6 @@ async function run() {
     await until(async () => (await sheetTitle()) === 'Photos and clips', 'the photo tray to open');
     await type(await css('dialog[open] input[type=file]'), media.hevc);
     await until(() => js(`return [...top.letterEditor.S.sources.values()].some((x) => x.name === '20260704_120000.mp4' && x.sent);`), 'the phone video to reach the laptop', 30000);
-    if ((await sheetTitle()) !== 'Clip video') {
-      const tile = await find('xpath', '//dialog[@open]//div[contains(@class,"tray-item") and contains(@class,"video") and not(contains(@class,"used"))]//button[contains(@class,"thumb")][.//small[contains(.,"20260704_120000")]]');
-      await click(tile);
-    }
     await until(async () => (await sheetTitle()) === 'Clip video', 'the clip editor to open on the phone video', 90000);
     const how = await js(`const x = [...top.letterEditor.S.sources.values()].find((x) => x.name === '20260704_120000.mp4'); return x.readable ? 'read directly' : 'converted on the laptop';`);
     console.log(`  note  this browser's way with a 10 bit HEVC phone video: ${how}`);

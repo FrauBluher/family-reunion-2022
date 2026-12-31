@@ -79,6 +79,9 @@ Everyone who opens the editor from the same laptop works on the same letter, in 
 - Two people changing different paragraphs or rows at the same moment both keep their changes. Two people
   adding to the same photo row both keep their photos. If two people change the *same paragraph* at the
   same moment, both versions are kept one after the other, so no words are lost; delete the one not wanted.
+- When the editor itself is updated (a `git pull` on the laptop, say), open windows load the new version by
+  themselves within half a minute of nobody touching them. A window too old to do that is told to reload,
+  and its changes to the letter wait until it does.
 - Undo steps back through your own changes. It is emptied whenever someone else's change arrives, so it
   can never take back their work.
 - The originals of photos and videos are sent to the laptop too (after the pictures themselves, one at a

@@ -225,6 +225,8 @@ async function openLetter(path) {
     }
   }
   render();
+  const [at, y] = JSON.parse(sessionStorage.getItem('letter-editor:scroll') || '[]');   // the editor loaded itself again
+  if (at === path) { scrolls.set(path, y); sessionStorage.removeItem('letter-editor:scroll'); }
   frame.contentWindow.scrollTo(0, scrolls.get(path) || 0);
   status();
   refreshGit();
@@ -518,8 +520,47 @@ function syncText(p) {
   announce();
 }
 
+// Backspace at the start of a paragraph joins it to the one before; in an empty one, Backspace and
+// Delete both remove it. True when that was done.
+function deleteBackward(p, forward = false) {
+  const d = doc(), sel = d.getSelection();
+  if (!p || !sel.rangeCount) return false;
+  const range = sel.getRangeAt(0), b = blockById(p.dataset.block);
+  if (!b || !range.collapsed || !p.contains(range.startContainer) || (forward && b.html)) return false;
+  const start = d.createRange();
+  start.selectNodeContents(p);
+  start.setEnd(range.startContainer, range.startOffset);
+  if (b.html && (start.toString() !== '' || start.cloneContents().querySelector('br'))) return false;
+  const i = blockIndex(b.id), prev = S.model.blocks[i - 1], next = S.model.blocks[i + 1];
+  if (!b.html) {
+    const near = (forward ? [next, prev] : [prev, next]).find((x) => x?.type === 'p') || prev || next;
+    if (!near) return false;
+    snapshot();
+    S.model.blocks.splice(i, 1);
+    S.sel = { block: near.id, tile: null };
+    changed();
+    if (near.type === 'p') focusText(near.id, near === prev);
+    return true;
+  }
+  if (prev?.type !== 'p') return false;
+  snapshot();
+  prev.html = `${prev.html}<span data-caret></span>${b.html}`;
+  S.model.blocks.splice(i, 1);
+  S.sel = { block: prev.id, tile: null };
+  render();
+  focusText(prev.id);
+  prev.html = tidyInline(cleanInline(doc().querySelector(`[data-block="${prev.id}"]`)));
+  changed(false);
+  return true;
+}
+
 function wireFrame() {
   const d = doc();
+  for (const type of ['keydown', 'pointerdown', 'input', 'wheel', 'touchmove']) for (const where of [d, document]) where.addEventListener(type, () => { lastTouch = Date.now(); }, { passive: true, capture: true });
+  // Phone keyboards do not say which key was pressed, only what it is about to do.
+  d.addEventListener('beforeinput', (e) => {
+    if (/^delete(Content|Word)Backward$/.test(e.inputType) && deleteBackward(e.target.closest?.('p[data-block]'))) e.preventDefault();
+  });
   d.addEventListener('click', (e) => {
     if (e.target.closest('a')) e.preventDefault();
     const tile = e.target.closest('[data-tile]');
@@ -573,32 +614,7 @@ function wireFrame() {
       S.sel = { block: next.id, tile: null };
       changed();
       focusText(next.id);
-    } else if (e.key === 'Backspace' && range.collapsed) {
-      const before = d.createRange();
-      before.selectNodeContents(p);
-      before.setEnd(range.startContainer, range.startOffset);
-      if (before.toString() !== '' || before.cloneContents().querySelector('br')) return;
-      const i = blockIndex(b.id);
-      const prev = S.model.blocks[i - 1];
-      if (!prev) return;
-      if (prev.type === 'p') {
-        e.preventDefault();
-        snapshot();
-        prev.html = `${prev.html}<span data-caret></span>${b.html}`;
-        S.model.blocks.splice(i, 1);
-        S.sel = { block: prev.id, tile: null };
-        render();
-        focusText(prev.id);
-        prev.html = tidyInline(cleanInline(doc().querySelector(`[data-block="${prev.id}"]`)));
-        changed(false);
-      } else if (!b.html) {
-        e.preventDefault();
-        snapshot();
-        S.model.blocks.splice(i, 1);
-        S.sel = { block: prev.id, tile: null };
-        changed();
-      }
-    }
+    } else if ((e.key === 'Backspace' || e.key === 'Delete') && deleteBackward(p, e.key === 'Delete')) e.preventDefault();
   });
 
   // "Reframe": drag a selected picture inside its frame to choose which part shows. Two fingers
@@ -889,7 +905,16 @@ async function videoFor(source, quietly = false) {
   if (source.readable) return media;
   const cannot = 'This browser cannot read the picture of this video';
   if (!shared()) throw new Error(`${cannot}. Cut the clip in the browser of the phone that took it.`);
-  if (!source.sent) throw new Error(`${cannot}. The laptop can convert it once it has arrived there: try again when the header says Saved.`);
+  const arrived = () => source.sent || S.sources.get(source.id)?.sent;
+  if (!arrived()) {
+    const later = new Error(`${cannot}. The laptop can convert it once it has arrived there: try again when the header says Saved.`);
+    if (quietly) throw later;
+    toast('This browser cannot read this video as it is. The laptop converts it as soon as it has arrived there.');
+    for (const until = Date.now() + 120000; !arrived();) {
+      if (Date.now() > until || !S.sources.has(source.id)) throw later;
+      await sleep(300);
+    }
+  }
   if (!quietly) toast('This browser cannot read this video as it is. The laptop is converting it; a long video takes a minute.');
   const url = S.store.proxyUrl(S.year, source.id);
   const res = await fetch(url, { method: 'HEAD', cache: 'no-store' });
@@ -897,11 +922,14 @@ async function videoFor(source, quietly = false) {
   return url;
 }
 
+let clipping = false;   // one clip sheet at a time, also while a video is still being made ready
 async function clipSource(source) {
+  if (clipping) { toast('A video is already being opened.'); return null; }
+  clipping = true;
   let out;
   try {
     out = await editVideo({ blob: await videoFor(source), name: slug(source.name), params: {} });
-  } catch (err) { return toast(err.message, 'error'); }
+  } catch (err) { toast(err.message, 'error'); return null; } finally { clipping = false; }
   if (!out) return null;
   const path = freePath(out.name, out.ext);
   setBlob(path, out.blob);
@@ -1572,10 +1600,22 @@ function onShared(event) {
   }
 }
 
+// Load an updated editor, but only while nobody is in the middle of something here; it is asked again
+// every half minute. The letter and the place in it are the same afterwards.
+let lastTouch = 0;
+function loadAgain() {
+  if (unsent() || originalsWaiting() || sync.running || gesture || document.querySelector('dialog[open]')) return false;
+  if (document.visibilityState === 'visible' && Date.now() - lastTouch < 10000) return false;
+  sessionStorage.setItem('letter-editor:scroll', JSON.stringify([S.path, frame.contentWindow.scrollY]));
+  location.reload();
+  return true;
+}
+
 // Read everything again: after the line to the laptop was down, and now and then in case files were
 // changed there by hand (a git pull, say).
 async function resync() {
   if (!S.path || !shared()) return;
+  if (await S.store.outdated().catch(() => false) && loadAgain()) return;
   const path = S.path;
   try {
     const [pics, work] = await Promise.all([S.store.list(S.picsDir), S.store.work(S.year)]);

@@ -212,9 +212,23 @@ async function workApi(req, res, url, name) {
   return send(res, 405, '');
 }
 
+// Which version of the editor this folder holds. Open windows compare it with the one they loaded, and
+// load themselves again after an update: windows running different versions undo each other's work.
+async function codeVersion() {
+  const seen = [];
+  for (const dir of ['editor', 'editor/js']) {
+    for (const name of (await fs.readdir(path.join(root, dir))).sort()) {
+      if (/\.(js|css|html)$/.test(name) && name !== 'serve.js') seen.push(`${name}:${version(await fs.stat(path.join(root, dir, name)))}`);
+    }
+  }
+  let n = 5381;
+  for (const c of seen.join()) n = ((n * 33) ^ c.charCodeAt(0)) >>> 0;
+  return n.toString(36);
+}
+
 async function api(req, res, url) {
   const name = url.pathname.slice(5);
-  if (name === 'ping') return json(res, 200, { app: 'letter-editor', root: path.basename(root), shared: true });
+  if (name === 'ping') return json(res, 200, { app: 'letter-editor', root: path.basename(root), shared: true, code: await codeVersion() });
 
   if (name === 'events') {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
@@ -270,6 +284,8 @@ async function api(req, res, url) {
     const by = url.searchParams.get('by') || '';
     if (req.method === 'PUT') {
       const data = await body(req);
+      // A window opened before the editor sent its version can bring back what others deleted.
+      if (/letter\.html$/.test(rel) && !url.searchParams.get('code')) return send(res, 426, 'Reload this page: it runs an old version of the editor.');
       // "base" is the version the writer last saw ("" for a file that should not exist yet). When
       // someone else got there first the write is refused, and the writer combines the two and tries again.
       if (url.searchParams.has('base')) {
