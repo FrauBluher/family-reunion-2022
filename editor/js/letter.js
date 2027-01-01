@@ -185,7 +185,7 @@ export function generateLetter({ title = 'Sarah and Pavlo', blocks }) {
 <head>
     <meta charset="utf-8">
     <title>${esc(title)}</title>
-    <link rel="stylesheet" href="letters.css">
+    <link rel="stylesheet" href="letters.css?v=2">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     ${NO_ROBOTS}
 </head>
