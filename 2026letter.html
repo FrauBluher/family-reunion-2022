@@ -373,7 +373,15 @@
         document.addEventListener('touchend', again);
         document.addEventListener('visibilitychange', function () { if (!document.hidden) again(); });
         addEventListener('online', again);
-        addEventListener('pageshow', function (e) { if (e.persisted) again(); });
+        addEventListener('pageshow', function (e) {
+            if (!e.persisted || !begun) return;
+            setTimeout(function () {
+                var at = clips.map(function (clip) { clip.pause(); play(clip); return clip.currentTime; });
+                setTimeout(function () {
+                    clips.forEach(function (clip, i) { if (clip.currentTime === at[i]) { clip.load(); play(clip); } });
+                }, 1500);
+            }, 300);
+        });
     })();
     </script>
 </body>
