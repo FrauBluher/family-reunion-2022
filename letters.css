@@ -57,7 +57,7 @@ p.delete {
   display: table;
 } 
 
-img {
+img, video {
     float: center;
     width: 100%;
     height: 9em;
