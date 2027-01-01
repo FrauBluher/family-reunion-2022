@@ -161,6 +161,8 @@ export const NO_ROBOTS = '<meta name="robots" content="noindex, nofollow, noarch
 // letters.css, so nothing moves as pictures arrive. The whole page loads by itself, scrolled or not:
 // photos in page order, each over its blurred stand-in, then all clips together once the photos are in
 // or after 4 seconds. A clip that a phone refused to start is tried again at the next touch.
+// Coming back from a photo, Chrome says the clips play while they stand still; pausing them first, a
+// moment after the page is back, gets them going.
 const CLIP_SCRIPT = `    <script>
     (function () {
         var clips = [].slice.call(document.querySelectorAll('video')), begun = false;
@@ -178,7 +180,15 @@ const CLIP_SCRIPT = `    <script>
         document.addEventListener('touchend', again);
         document.addEventListener('visibilitychange', function () { if (!document.hidden) again(); });
         addEventListener('online', again);
-        addEventListener('pageshow', function (e) { if (e.persisted) again(); });
+        addEventListener('pageshow', function (e) {
+            if (!e.persisted || !begun) return;
+            setTimeout(function () {
+                var at = clips.map(function (clip) { clip.pause(); play(clip); return clip.currentTime; });
+                setTimeout(function () {
+                    clips.forEach(function (clip, i) { if (clip.currentTime === at[i]) { clip.load(); play(clip); } });
+                }, 1500);
+            }, 300);
+        });
     })();
     </script>`;
 
