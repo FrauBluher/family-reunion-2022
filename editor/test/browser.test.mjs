@@ -702,6 +702,10 @@ async function run() {
   const opens = await js(`return [...document.querySelectorAll('.row img, .row video')].map((m) => { m.scrollIntoView({ block: 'center' }); const c = m.getBoundingClientRect(), a = document.elementFromPoint(c.left + c.width / 2, c.top + c.height / 2)?.closest('a'); return !!a && a.href === new URL(m.getAttribute('src'), location.href).href; });`);
   check(opens.length === clips.length + 1 && opens.every(Boolean), 'on the served page a click on any photo or clip opens its file', JSON.stringify(opens));
   check(served.clips === clips.filter((c) => !c.endsWith('.gif')).length && served.playing === served.clips, 'the clips start by themselves once the page has loaded', JSON.stringify(served));
+  // Browsers keep the page while a photo is open and bring it back with its clips paused.
+  const back = await jsAsync(`const vs = [...document.querySelectorAll('video')]; vs.forEach((v) => v.pause()); await new Promise((r) => setTimeout(r, 200)); const rested = vs.every((v) => v.paused);
+    dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); await new Promise((r) => setTimeout(r, 600)); return rested && vs.every((v) => !v.paused);`);
+  check(back, 'the clips play again when the reader comes back from a photo');
 
   // --- reading it back, and old letters
   await wd('POST', '/url', { url });

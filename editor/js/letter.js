@@ -178,6 +178,7 @@ const CLIP_SCRIPT = `    <script>
         document.addEventListener('touchend', again);
         document.addEventListener('visibilitychange', function () { if (!document.hidden) again(); });
         addEventListener('online', again);
+        addEventListener('pageshow', function (e) { if (e.persisted) again(); });
     })();
     </script>`;
 
