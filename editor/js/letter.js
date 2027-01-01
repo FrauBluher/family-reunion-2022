@@ -133,7 +133,7 @@ export function tileHtml(t) {
     return `        <div class="${esc(t.cls)}">\n            <a href="${esc(t.href || t.src)}"><video${style} src="${esc(t.src)}"${poster}${label} preload="none" loop muted playsinline></video></a>\n        </div>`;
   }
   const alt = t.alt ? ` alt="${esc(t.alt)}"` : '';
-  const img = `<img${style} src="${esc(t.src)}"${alt} loading="lazy" decoding="async">`;
+  const img = `<img${style} src="${esc(t.src)}"${alt} decoding="async">`;
   return `        <div class="${esc(t.cls)}">\n            <a href="${esc(t.href || t.src)}">${img}</a>\n        </div>`;
 }
 
@@ -158,25 +158,27 @@ export function blockHtml(b) {
 export const NO_ROBOTS = '<meta name="robots" content="noindex, nofollow, noarchive, nosnippet, noimageindex, noai, noimageai">';
 
 // How the page loads: the text is there at once, and every picture has its place and size from
-// letters.css, so nothing moves as pictures arrive. Photos load top to bottom as the browser reaches
-// them, each over its blurred stand-in. Clips wait for the page and its first photos, then start one
-// at a time from the top; until then each shows its stand-in.
+// letters.css, so nothing moves as pictures arrive. The whole page loads by itself, scrolled or not:
+// photos in page order, each over its blurred stand-in, then all clips together once the photos are in
+// or after 4 seconds. A clip that a phone refused to start is tried again at the next touch.
 const CLIP_SCRIPT = `    <script>
-    addEventListener('load', function () {
-        var clips = [].slice.call(document.querySelectorAll('video')), i = 0;
-        (function next() {
-            var clip = clips[i++], moved = false;
-            if (!clip) return;
-            function on() { if (!moved) { moved = true; next(); } }
-            clip.addEventListener('canplaythrough', on);
-            clip.addEventListener('error', on);
-            setTimeout(on, 8000);
+    (function () {
+        var clips = [].slice.call(document.querySelectorAll('video')), begun = false;
+        function play(clip) {
+            if (clip.error) clip.load();
             clip.autoplay = true;
             clip.preload = 'auto';
             var playing = clip.play();
             if (playing && playing.catch) playing.catch(function () {});
-        })();
-    });
+        }
+        function begin() { if (!begun) { begun = true; clips.forEach(play); } }
+        function again() { if (begun) clips.forEach(function (clip) { if (clip.paused) play(clip); }); }
+        addEventListener('load', begin);
+        setTimeout(begin, 4000);
+        document.addEventListener('touchend', again);
+        document.addEventListener('visibilitychange', function () { if (!document.hidden) again(); });
+        addEventListener('online', again);
+    })();
     </script>`;
 
 export function generateLetter({ title = 'Sarah and Pavlo', blocks }) {

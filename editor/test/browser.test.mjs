@@ -687,7 +687,7 @@ async function run() {
   await shot('letter');
 
   // --- the page as a visitor gets it: every picture has its place before it loads, clips start by themselves
-  const standIn = /<img style="[^"]*background: url\(data:image\/jpeg;base64,[A-Za-z0-9+\/=]{100,}\) [^"]*" src="2026pics\/img_2041_beach\.jpg" loading="lazy" decoding="async">/.test(page);
+  const standIn = /<img style="[^"]*background: url\(data:image\/jpeg;base64,[A-Za-z0-9+\/=]{100,}\) [^"]*" src="2026pics\/img_2041_beach\.jpg" decoding="async">/.test(page);
   check(standIn && page.includes('<script>'), 'the saved page carries a tiny stand-in for each photo and the script that starts the clips', page.match(/<img[^>]{0,80}/)?.[0]);
   await wd('POST', '/url', { url: `http://localhost:${port}/2026letter.html` });
   const served = await jsAsync(`const wait = (ms) => new Promise((r) => setTimeout(r, ms));
